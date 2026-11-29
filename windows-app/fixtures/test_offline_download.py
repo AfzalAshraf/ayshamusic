@@ -30,7 +30,7 @@ try:
         with tempfile.TemporaryDirectory() as directory:
             info = pathlib.Path(directory) / 'fixture.json'
             info.write_text(json.dumps(data), encoding='utf-8')
-            result = subprocess.run([str(binary), '--ignore-config', '--no-plugin-dirs', '--no-cache-dir',
+            result = subprocess.run(command + ['--ignore-config', '--no-plugin-dirs', '--no-cache-dir',
                 '--no-playlist', '--no-progress', '--proxy', '', '--no-remote-components', '--no-js-runtimes',
                 '--no-check-formats', '--retries', '0', '--fragment-retries', '0', '--extractor-retries', '0',
                 '--socket-timeout', '15', '--max-filesize', '64M', '--load-info-json', str(info),
