@@ -53,7 +53,7 @@ impl DiagnosticCollector {
     }
     fn finish(mut self)->String {
         if !self.line.is_empty() || self.overflow {self.finish_line();}
-        if self.codes.is_empty(){return "ytdlp_fetch_failed".into();}
+        if !self.codes.iter().any(|code|matches!(*code,"ytdlp_sign_in_or_bot_challenge"|"ytdlp_http_403"|"ytdlp_format_unavailable"|"ytdlp_js_challenge_failed"|"ytdlp_js_solver_error"|"ytdlp_js_runtime_unavailable"|"ytdlp_images_only"|"ytdlp_formats_require_token"|"ytdlp_formats_missing_url"|"ytdlp_formats_drm_protected")) {self.codes.push("ytdlp_fetch_failed");}
         self.codes.join(", ")
     }
 }
