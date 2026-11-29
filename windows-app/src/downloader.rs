@@ -16,6 +16,7 @@ fn classify(stderr:&str)->String {
     let mut codes=Vec::new();
     if ["sign in", "sign-in", "not a bot", "captcha", "login required"].iter().any(|s|text.contains(s)) {codes.push("ytdlp_sign_in_or_bot_challenge");}
     if !text.contains("formats require a gvs po token") && (text.contains("http error 403") || text.contains("forbidden")) {codes.push("ytdlp_http_403");}
+    if text.contains("no module named yt_dlp") {codes.push("ytdlp_python_module_missing");}
     if text.contains("requested format is not available") {codes.push("ytdlp_format_unavailable");}
     if text.contains("signature solving failed") || text.contains("n challenge solving failed") {codes.push("ytdlp_js_challenge_failed");}
     if text.contains("error solving") && text.contains("challenge request") {codes.push("ytdlp_js_solver_error");}
@@ -46,14 +47,14 @@ impl DiagnosticCollector {
     }
     fn finish_line(&mut self) {
         let result=classify(&String::from_utf8_lossy(&self.line));
-        const ALLOWED:&[&str]=&["ytdlp_sign_in_or_bot_challenge","ytdlp_http_403","ytdlp_format_unavailable","ytdlp_js_challenge_failed","ytdlp_js_solver_error","ytdlp_deno_detected","ytdlp_deno_not_detected","ytdlp_sabr_reported","ytdlp_js_runtime_unavailable","ytdlp_images_only","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_formats_drm_protected"];
+        const ALLOWED:&[&str]=&["ytdlp_sign_in_or_bot_challenge","ytdlp_http_403","ytdlp_python_module_missing","ytdlp_format_unavailable","ytdlp_js_challenge_failed","ytdlp_js_solver_error","ytdlp_deno_detected","ytdlp_deno_not_detected","ytdlp_sabr_reported","ytdlp_js_runtime_unavailable","ytdlp_images_only","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_formats_drm_protected"];
         for code in ALLOWED {if result.split(", ").any(|found|found==*code) && !self.codes.contains(code){self.codes.push(code);}}
         if self.overflow && !self.codes.contains(&"ytdlp_diagnostic_line_truncated") {self.codes.push("ytdlp_diagnostic_line_truncated");}
         self.line.clear();self.overflow=false;
     }
     fn finish(mut self)->String {
         if !self.line.is_empty() || self.overflow {self.finish_line();}
-        if !self.codes.iter().any(|code|matches!(*code,"ytdlp_sign_in_or_bot_challenge"|"ytdlp_http_403"|"ytdlp_format_unavailable"|"ytdlp_js_challenge_failed"|"ytdlp_js_solver_error"|"ytdlp_js_runtime_unavailable"|"ytdlp_images_only"|"ytdlp_formats_require_token"|"ytdlp_formats_missing_url"|"ytdlp_formats_drm_protected")) {self.codes.push("ytdlp_fetch_failed");}
+        if !self.codes.iter().any(|code|matches!(*code,"ytdlp_sign_in_or_bot_challenge"|"ytdlp_http_403"|"ytdlp_python_module_missing"|"ytdlp_format_unavailable"|"ytdlp_js_challenge_failed"|"ytdlp_js_solver_error"|"ytdlp_js_runtime_unavailable"|"ytdlp_images_only"|"ytdlp_formats_require_token"|"ytdlp_formats_missing_url"|"ytdlp_formats_drm_protected")) {self.codes.push("ytdlp_fetch_failed");}
         self.codes.join(", ")
     }
 }
@@ -63,12 +64,13 @@ fn bundled_executable(name:&str,error:&'static str)->Result<PathBuf,&'static str
     if !path.is_file(){return Err(error);} Ok(path)
 }
 
-pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64)->Result<Vec<u8>,String> {
+pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>)->Result<Vec<u8>,String> {
     if !valid_id(id){return Err("invalid_video_id".into());}
-    let exe=bundled_executable("yt-dlp.exe","ytdlp_missing").map_err(str::to_owned)?;
+    let exe=match python.as_ref() {Some(path) if path.is_file()=>path.clone(), Some(_)=>return Err("ytdlp_python_missing".into()),None=>bundled_executable("yt-dlp.exe","ytdlp_missing").map_err(str::to_owned)?};
     let runtime=bundled_executable("deno.exe","ytdlp_js_runtime_missing").map_err(str::to_owned)?;
     let runtime_arg=format!("deno:{}",runtime.to_str().ok_or("ytdlp_js_runtime_missing")?);
     let mut command=tokio::process::Command::new(exe);
+    if python.is_some() {command.args(["-I","-m","yt_dlp"]);}
     command.args(["--verbose","--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args","youtube:player_client=web","--extractor-args","youtube-ejs:jitless=true","-f",AUDIO_SELECTOR,"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)] {command.creation_flags(0x08000000);}

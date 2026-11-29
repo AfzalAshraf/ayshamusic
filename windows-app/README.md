@@ -53,3 +53,7 @@ specific computer will allow it. Obtain a certificate through a trusted issuer;
 do not commit or send private keys, passwords, or certificates in chat.
 No signing certificate is included in this repository and CI does not sign
 artifacts.
+
+## Optional installed Python experiment
+
+Settings can select a trusted local Python executable for the current session. It invokes `python -I -m yt_dlp` with the same web-client and safety flags as the packaged version, and the same bundled Deno. This is an explicit user-selected experiment, not a fallback or client rotation, and it does not guarantee SABR streams are playable. It uses whatever yt-dlp version is installed in that environment; the app does not auto-update it. The Python path is not included in diagnostic reports. An isolated virtual environment is recommended; `-I` excludes Python user-site modules and environment configuration. Python and its dependencies are not included in this optional mode and must be set up separately by the user. The packaged mode remains the default on every launch.
