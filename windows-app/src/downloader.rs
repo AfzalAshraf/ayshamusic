@@ -15,9 +15,15 @@ fn classify(stderr:&str)->String {
     let text=stderr.to_ascii_lowercase();
     let mut codes=Vec::new();
     if ["sign in", "sign-in", "not a bot", "captcha", "login required"].iter().any(|s|text.contains(s)) {codes.push("ytdlp_sign_in_or_bot_challenge");}
-    if text.contains("http error 403") || text.contains("forbidden") {codes.push("ytdlp_http_403");}
+    if !text.contains("formats require a gvs po token") && (text.contains("http error 403") || text.contains("forbidden")) {codes.push("ytdlp_http_403");}
     if text.contains("requested format is not available") {codes.push("ytdlp_format_unavailable");}
     if text.contains("signature solving failed") || text.contains("n challenge solving failed") {codes.push("ytdlp_js_challenge_failed");}
+    if text.contains("error solving") && text.contains("challenge request") {codes.push("ytdlp_js_solver_error");}
+    if text.contains("js runtimes:") {
+        if text.contains("deno") {codes.push("ytdlp_deno_detected");}
+        else {codes.push("ytdlp_deno_not_detected");}
+    }
+    if text.contains("youtube is forcing sabr streaming") {codes.push("ytdlp_sabr_reported");}
     if text.contains("no supported javascript runtime") || text.contains("no javascript runtime") || text.contains("no js runtime") {codes.push("ytdlp_js_runtime_unavailable");}
     if text.contains("only images are available for download") {codes.push("ytdlp_images_only");}
     if text.contains("formats require a gvs po token") {codes.push("ytdlp_formats_require_token");}
@@ -25,6 +31,31 @@ fn classify(stderr:&str)->String {
     if text.contains("formats have been skipped as they are drm protected") {codes.push("ytdlp_formats_drm_protected");}
     if codes.is_empty(){codes.push("ytdlp_fetch_failed");}
     codes.join(", ")
+}
+// Consume stderr incrementally. A single untrusted line may be huge, so cap
+// its memory; only fixed categories survive after the line is examined.
+#[derive(Default)]
+struct DiagnosticCollector { line:Vec<u8>, overflow:bool, codes:Vec<&'static str> }
+impl DiagnosticCollector {
+    fn feed(&mut self,bytes:&[u8]) {
+        for &byte in bytes {
+            if byte==b'\n' {self.finish_line();}
+            else if self.line.len()<8192 {self.line.push(byte);}
+            else {self.overflow=true;}
+        }
+    }
+    fn finish_line(&mut self) {
+        let result=classify(&String::from_utf8_lossy(&self.line));
+        const ALLOWED:&[&str]=&["ytdlp_sign_in_or_bot_challenge","ytdlp_http_403","ytdlp_format_unavailable","ytdlp_js_challenge_failed","ytdlp_js_solver_error","ytdlp_deno_detected","ytdlp_deno_not_detected","ytdlp_sabr_reported","ytdlp_js_runtime_unavailable","ytdlp_images_only","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_formats_drm_protected"];
+        for code in ALLOWED {if result.split(", ").any(|found|found==*code) && !self.codes.contains(code){self.codes.push(code);}}
+        if self.overflow && !self.codes.contains(&"ytdlp_diagnostic_line_truncated") {self.codes.push("ytdlp_diagnostic_line_truncated");}
+        self.line.clear();self.overflow=false;
+    }
+    fn finish(mut self)->String {
+        if !self.line.is_empty() || self.overflow {self.finish_line();}
+        if self.codes.is_empty(){return "ytdlp_fetch_failed".into();}
+        self.codes.join(", ")
+    }
 }
 fn bundled_executable(name:&str,error:&'static str)->Result<PathBuf,&'static str> {
     let exe=std::env::current_exe().map_err(|_|error)?;
@@ -38,14 +69,19 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64)->Result<Vec<u
     let runtime=bundled_executable("deno.exe","ytdlp_js_runtime_missing").map_err(str::to_owned)?;
     let runtime_arg=format!("deno:{}",runtime.to_str().ok_or("ytdlp_js_runtime_missing")?);
     let mut command=tokio::process::Command::new(exe);
-    command.args(["--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args","youtube:player_client=web","--extractor-args","youtube-ejs:jitless=true","-f",AUDIO_SELECTOR,"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
+    command.args(["--verbose","--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args","youtube:player_client=web","--extractor-args","youtube-ejs:jitless=true","-f",AUDIO_SELECTOR,"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)] {command.creation_flags(0x08000000);}
     let mut child=command.spawn().map_err(|_|"ytdlp_start_failed".to_string())?;
     let mut stdout=child.stdout.take().ok_or("ytdlp_start_failed")?;
     let mut stderr=child.stderr.take().ok_or("ytdlp_start_failed")?;
-    // Drain all stderr to avoid a blocked child, but retain only 32 KB.
-    let err_task=tokio::spawn(async move {let mut saved=Vec::new();let mut buf=[0u8;4096];while let Ok(n)=stderr.read(&mut buf).await {if n==0{break;}let keep=n.min(32768usize.saturating_sub(saved.len()));saved.extend_from_slice(&buf[..keep]);}String::from_utf8_lossy(&saved).into_owned()});
+    // The raw debug stream is read only in memory and never written to the
+    // report or disk by the app. Collect recognized fixed codes only.
+    let err_task=tokio::spawn(async move {
+        let mut collector=DiagnosticCollector::default();let mut buf=[0u8;4096];
+        while let Ok(n)=stderr.read(&mut buf).await {if n==0{break;}collector.feed(&buf[..n]);}
+        collector.finish()
+    });
     let result=tokio::time::timeout(Duration::from_secs(180),async {
         let mut bytes=Vec::new();let mut buf=[0u8;32*1024];
         loop {
@@ -60,7 +96,7 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64)->Result<Vec<u
         }
         let status=child.wait().await.map_err(|_|"ytdlp_fetch_failed".to_string())?;
         let err=err_task.await.unwrap_or_default();
-        if !status.success(){return Err(classify(&err));}
+        if !status.success(){return Err(if err.is_empty(){"ytdlp_fetch_failed".into()}else{err});}
         let mp4=bytes.len()>=12 && &bytes[4..8]==b"ftyp";
         let webm=bytes.len()>=4 && bytes[..4]==[0x1a,0x45,0xdf,0xa3];
         if !mp4 && !webm {return Err("downloaded_audio_invalid".into());}
@@ -70,6 +106,16 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64)->Result<Vec<u
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn verbose_diagnostics_are_bounded_and_private() {
+        let mut c=DiagnosticCollector::default();
+        c.feed(b"[debug] JS runtimes: deno-2.9.8\n[debug] private https://secret.example/x\n[debug] web client https formats require a GVS PO ");
+        c.feed(b"Token which was not provided. They will be skipped as they may yield HTTP Error 403.\n");
+        c.feed(b"[debug] Some web client https formats have been skipped as they are missing a URL. YouTube is forcing SABR streaming for this client\n");
+        c.feed(&vec![b'x';100_000]);c.feed(b"\nERROR: Requested format is not available\n");
+        let result=c.finish();
+        for code in ["ytdlp_deno_detected","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_sabr_reported","ytdlp_diagnostic_line_truncated","ytdlp_format_unavailable"] {assert!(result.contains(code),"missing {code}: {result}");}
+        assert!(!result.contains("secret"));assert!(!result.contains("ytdlp_http_403"));
+    }
     #[test] fn validated_ids_and_classification_do_not_expose_messages() {
         assert!(valid_id("dQw4w9WgXcQ"));assert!(!valid_id("../bad"));assert!(!valid_id("dQw4w9WgXc/"));
         assert_eq!(classify("ERROR: Sign in to confirm you’re not a bot"),"ytdlp_sign_in_or_bot_challenge");

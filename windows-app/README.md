@@ -24,7 +24,7 @@ Build on Windows with Rust and MSVC: `cargo build --release --manifest-path wind
 
 Windows WebM/Opus decoding uses Symphonia (MPL-2.0), symphonia-adapter-libopus (MIT OR Apache-2.0), and statically built libopus (BSD-style license). These components are included for decoding; they do not transcode or alter the downloaded audio.
 
-The diagnostic report includes fixed categories for selected yt-dlp warnings when available; raw warnings are not retained in the report. Some yt-dlp causes are logged only at debug level and are not captured, so an unqualified format error does not identify the cause. This diagnostic change does not itself fix provider availability.
+The diagnostic report includes fixed categories for selected yt-dlp warnings when available; raw warnings are not retained in the report. This diagnostic candidate captures yt-dlp debug output during the same playback request, reduces it to fixed categories in memory, and does not save raw debug messages. A long debug line is truncated; unrecognized causes remain unknown. Debug mode does not perform an additional playback request. This diagnostic change does not itself fix provider availability.
 
 ## Signing a Windows candidate
 
