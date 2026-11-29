@@ -12,6 +12,7 @@ import threading
 
 root = pathlib.Path(__file__).resolve().parent
 binary = pathlib.Path(sys.argv[1]).resolve()
+command = [str(binary)] + (['-I', '-m', 'yt_dlp'] if len(sys.argv) > 2 and sys.argv[2] == '--python' else [])
 selector = 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
 
 class Silent(http.server.SimpleHTTPRequestHandler):

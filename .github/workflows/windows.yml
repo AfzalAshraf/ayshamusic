@@ -64,6 +64,16 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $aacSelected -ne "mp4-aac") { throw "Offline AAC fallback fixture failed: $aacSelected" }
           python windows-app/fixtures/test_offline_download.py $dest
           if ($LASTEXITCODE -ne 0) { throw "Offline audio download fixture failed" }
+          $venv = "$env:RUNNER_TEMP/aysha-python-test"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw "Could not create Python test environment" }
+          $venvPython = "$venv/Scripts/python.exe"
+          & $venvPython -m pip install 'yt-dlp[default]==2026.10.26'
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Python test dependencies" }
+          & $venvPython -I -m yt_dlp --version
+          if ($LASTEXITCODE -ne 0) { throw "Python isolated module unavailable" }
+          python windows-app/fixtures/test_offline_download.py $venvPython --python
+          if ($LASTEXITCODE -ne 0) { throw "Offline Python audio download fixture failed" }
           Copy-Item windows-app/THIRD_PARTY.txt windows-app/target/release/THIRD_PARTY.txt
           $originalErrorActionPreference = $ErrorActionPreference
           $ErrorActionPreference = 'Continue'

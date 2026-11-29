@@ -119,6 +119,7 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<
         assert!(!result.contains("secret"));assert!(!result.contains("ytdlp_http_403"));
     }
     #[test] fn validated_ids_and_classification_do_not_expose_messages() {
+        assert_eq!(classify("C:\\private\\python.exe: No module named yt_dlp"),"ytdlp_python_module_missing");
         assert!(valid_id("dQw4w9WgXcQ"));assert!(!valid_id("../bad"));assert!(!valid_id("dQw4w9WgXc/"));
         assert_eq!(classify("ERROR: Sign in to confirm you’re not a bot"),"ytdlp_sign_in_or_bot_challenge");
         assert_eq!(classify("ERROR: HTTP Error 403: Forbidden"),"ytdlp_http_403");
