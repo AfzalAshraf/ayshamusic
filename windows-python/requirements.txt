@@ -1,0 +1,4 @@
+# Separate Windows-only Python candidate. No automatic update.
+PySide6==6.8.3
+yt-dlp[default]==2026.10.26
+pyinstaller==6.14.1
