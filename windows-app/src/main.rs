@@ -43,7 +43,8 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                         let id=request.body.as_ref().and_then(|v|v["video_id"].as_str()).ok_or("invalid_video_id")?;
                         let python=request.body.as_ref().and_then(|v|v["python_path"].as_str()).map(std::path::PathBuf::from);
                         let mode=if python.is_some(){"ytdlp_python_mode"}else{"ytdlp_packaged_mode"};
-                        let bytes=downloader::fetch(id,generation.clone(),seq,python).await.map_err(|e|format!("{e}, {mode}"))?;
+                        let choice=downloader::AudioChoice::from_str(request.body.as_ref().and_then(|v|v["audio_choice"].as_str()).unwrap_or("auto")).ok_or("audio_choice_invalid")?;
+                        let bytes=downloader::fetch(id,generation.clone(),seq,python,choice).await.map_err(|e|format!("{e}, {mode}, {}",choice.code()))?;
                         if bytes.len()>=4 && bytes[..4]==[0x1a,0x45,0xdf,0xa3] {
                             let (source,health)=tokio::task::spawn_blocking(move || opus_source::OpusSource::new(bytes)).await.map_err(|_|"opus_decoder_unavailable".to_owned())??;
                             ayshamusic::windows_play_decoded_source(Box::new(source),health,generation.clone(),seq).await?;
@@ -124,7 +125,7 @@ struct Aysha {
     query:String,results:Vec<Value>, status:String, player:Value,searching:bool, starting:bool,
     events:Vec<diagnostics::Event>, show_report:bool, last_player_error:String,
     local_songs:Vec<Value>,scanning:bool,local_notice:String,local_folder:Option<String>,provider_blocked:bool,
-    page:Page, pending_title:String, now_playing:String, python_path:Option<std::path::PathBuf>,
+    page:Page, pending_title:String, now_playing:String, python_path:Option<std::path::PathBuf>, audio_choice:downloader::AudioChoice,
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Page { Home, Search, Library, Settings }
@@ -176,7 +177,7 @@ impl Aysha {
         if self.starting || self.provider_blocked {return;}
         let Some(id)=track["id"].as_str() else{return};
         self.pending_title=track["title"].as_str().unwrap_or("Online song").chars().take(200).collect();
-        self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"python_path":self.python_path.as_ref().and_then(|p|p.to_str())})));
+        self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"python_path":self.python_path.as_ref().and_then(|p|p.to_str()),"audio_choice":match self.audio_choice {downloader::AudioChoice::Auto=>"auto",downloader::AudioChoice::Opus=>"opus",downloader::AudioChoice::Aac=>"aac"}})));
         self.starting=true;self.status="Preparing audio with yt-dlp… This uses data and may take time.".into();
     }
 }
@@ -338,6 +339,14 @@ impl eframe::App for Aysha {
                             }
                             if ui.add_enabled(!self.starting && self.python_path.is_some(),egui::Button::new("Use packaged yt-dlp")).clicked(){self.python_path=None;}
                         });
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Audio format for this attempt").strong());
+                        ui.horizontal_wrapped(|ui|{
+                            ui.selectable_value(&mut self.audio_choice,downloader::AudioChoice::Auto,"Automatic");
+                            ui.selectable_value(&mut self.audio_choice,downloader::AudioChoice::Opus,"WebM / Opus");
+                            ui.selectable_value(&mut self.audio_choice,downloader::AudioChoice::Aac,"M4A / AAC");
+                        });
+                        ui.label(RichText::new("These are format choices, not separate YouTube sources. If no audio is offered, none can play. No automatic retries or switching.").color(MUTED));
                         ui.add_space(18.0);
                         ui.label(RichText::new("Diagnostics").size(20.0).strong());
                         ui.label(RichText::new("Reports stay on this device unless you choose to copy them.").color(MUTED));
@@ -376,7 +385,7 @@ fn main() -> eframe::Result {
         std::thread::sleep(Duration::from_secs(1));
     });
     let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None});
-    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None};
+    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto};
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1120.0,760.0]).with_min_inner_size([580.0,480.0]),..Default::default()};
     eframe::run_native("Aysha Music",options,Box::new(|cc|{configure_style(&cc.egui_ctx);Ok(Box::new(app))}))
 }

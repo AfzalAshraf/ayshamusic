@@ -9,6 +9,17 @@ pub const VERSION:&str="2026.10.26";
 pub const DENO_VERSION:&str="2.9.8";
 // Prefer an available direct Opus/WebM stream; fall back to compatible AAC.
 const AUDIO_SELECTOR:&str="bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]";
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum AudioChoice { Auto, Opus, Aac }
+impl AudioChoice {
+    pub fn selector(self)->&'static str {match self {
+        Self::Auto=>AUDIO_SELECTOR,
+        Self::Opus=>"bestaudio[acodec^=opus][ext=webm]",
+        Self::Aac=>"bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]",
+    }}
+    pub fn code(self)->&'static str {match self {Self::Auto=>"audio_choice_auto",Self::Opus=>"audio_choice_opus",Self::Aac=>"audio_choice_aac"}}
+    pub fn from_str(value:&str)->Option<Self>{match value {"auto"=>Some(Self::Auto),"opus"=>Some(Self::Opus),"aac"=>Some(Self::Aac),_=>None}}
+}
 fn valid_id(id:&str)->bool{id.len()==11 && id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-')}
 // Return only fixed codes; stderr may contain private provider data and is never reported.
 fn classify(stderr:&str)->String {
@@ -64,14 +75,14 @@ fn bundled_executable(name:&str,error:&'static str)->Result<PathBuf,&'static str
     if !path.is_file(){return Err(error);} Ok(path)
 }
 
-pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>)->Result<Vec<u8>,String> {
+pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>,choice:AudioChoice)->Result<Vec<u8>,String> {
     if !valid_id(id){return Err("invalid_video_id".into());}
     let exe=match python.as_ref() {Some(path) if path.is_file()=>path.clone(), Some(_)=>return Err("ytdlp_python_missing".into()),None=>bundled_executable("yt-dlp.exe","ytdlp_missing").map_err(str::to_owned)?};
     let runtime=bundled_executable("deno.exe","ytdlp_js_runtime_missing").map_err(str::to_owned)?;
     let runtime_arg=format!("deno:{}",runtime.to_str().ok_or("ytdlp_js_runtime_missing")?);
     let mut command=tokio::process::Command::new(exe);
     if python.is_some() {command.args(["-I","-m","yt_dlp"]);}
-    command.args(["--verbose","--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args","youtube:player_client=web","--extractor-args","youtube-ejs:jitless=true","-f",AUDIO_SELECTOR,"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
+    command.args(["--verbose","--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args","youtube:player_client=web","--extractor-args","youtube-ejs:jitless=true","-f",choice.selector(),"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)] {command.creation_flags(0x08000000);}
     let mut child=command.spawn().map_err(|_|"ytdlp_start_failed".to_string())?;
@@ -108,6 +119,11 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn user_choices_never_accept_unknown_or_video_formats() {
+        assert!(AudioChoice::from_str("unknown").is_none());
+        for name in ["auto","opus","aac"] {let choice=AudioChoice::from_str(name).unwrap();assert!(choice.selector().starts_with("bestaudio["));assert!(!choice.selector().contains("bestvideo"));}
+        assert!(AudioChoice::Opus.selector().contains("opus"));assert!(AudioChoice::Aac.selector().contains("mp4a"));
+    }
     #[test] fn verbose_diagnostics_are_bounded_and_private() {
         let mut c=DiagnosticCollector::default();
         c.feed(b"[debug] JS runtimes: deno-2.9.8\n[debug] private https://secret.example/x\n[debug] web client https formats require a GVS PO ");
