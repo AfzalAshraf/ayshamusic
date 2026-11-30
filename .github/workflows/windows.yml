@@ -60,6 +60,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "yt-dlp version check failed" }
           $selected = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
           if ($LASTEXITCODE -ne 0 -or $selected -ne "webm-opus") { throw "Offline audio selection fixture failed: $selected" }
+          $opusOnly = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]'
+          if ($LASTEXITCODE -ne 0 -or $opusOnly -ne "webm-opus") { throw "Offline Opus-only fixture failed" }
+          $aacOnly = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
+          if ($LASTEXITCODE -ne 0 -or $aacOnly -ne "mp4-aac") { throw "Offline AAC-only fixture failed" }
           $aacSelected = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats-aac.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
           if ($LASTEXITCODE -ne 0 -or $aacSelected -ne "mp4-aac") { throw "Offline AAC fallback fixture failed: $aacSelected" }
           python windows-app/fixtures/test_offline_download.py $dest
