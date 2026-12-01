@@ -8,6 +8,14 @@ pub struct Event { pub operation: &'static str, pub detail: String }
 fn codes(text: &str) -> Vec<&'static str> {
     let known = [
         ("ytdlp_sign_in_or_bot_challenge", "ytdlp_sign_in_or_bot_challenge"),
+        ("ytdlp_challenge_bot_phrase", "ytdlp_challenge_bot_phrase"),
+        ("ytdlp_challenge_captcha_phrase", "ytdlp_challenge_captcha_phrase"),
+        ("ytdlp_challenge_login_required_phrase", "ytdlp_challenge_login_required_phrase"),
+        ("ytdlp_challenge_sign_in_phrase", "ytdlp_challenge_sign_in_phrase"),
+        ("ytdlp_challenge_error_line", "ytdlp_challenge_error_line"),
+        ("ytdlp_challenge_warning_line", "ytdlp_challenge_warning_line"),
+        ("ytdlp_challenge_debug_line", "ytdlp_challenge_debug_line"),
+        ("ytdlp_challenge_other_line", "ytdlp_challenge_other_line"),
         ("ytdlp_http_403", "ytdlp_http_403"),
         ("ytdlp_format_unavailable", "ytdlp_format_unavailable"),
         ("ytdlp_js_challenge_failed", "ytdlp_js_challenge_failed"),

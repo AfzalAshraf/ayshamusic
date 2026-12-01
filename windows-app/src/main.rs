@@ -104,7 +104,7 @@ fn online_challenge(error:&str)->bool {
 }
 
 fn playback_error(error:&str)->String {
-    if online_challenge(error) {"The provider requires sign-in or a bot check. Online playback has stopped; no bypass was attempted.".into()}
+    if online_challenge(error) {"A possible sign-in or bot-check message was detected. Online playback has stopped for this session; see the report for more context.".into()}
     else if error.contains("ytdlp_python_module_missing") {"The selected Python does not have the yt-dlp module installed. See the setup instructions.".into()}
     else if error.contains("ytdlp_python_missing") {"The selected Python executable is unavailable. Choose it again in Settings.".into()}
     else if error.contains("ytdlp_missing") {"yt-dlp.exe is missing. Extract the complete ZIP and keep both executables together.".into()}
@@ -282,7 +282,7 @@ impl eframe::App for Aysha {
                             if ui.add_enabled(!self.searching,egui::Button::new(if self.searching {"Searching…"}else{"Search"})).clicked() || (enter && !self.searching) {self.search();}
                         });
                         ui.add_space(16.0);ui.label(RichText::new(&self.status).color(MUTED));
-                        if self.provider_blocked {ui.label(RichText::new("The provider requested sign-in or a bot check. Online playback is paused for this session.").color(ROSE));}
+                        if self.provider_blocked {ui.label(RichText::new("A possible sign-in or bot-check message was detected. Online playback is paused for this session.").color(ROSE));}
                         ui.add_space(14.0);
                         if !self.results.is_empty() {ui.label(RichText::new("Songs").size(21.0).strong());}
                         let mut selected=None;

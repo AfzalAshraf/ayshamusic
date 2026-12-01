@@ -26,7 +26,20 @@ fn valid_id(id:&str)->bool{id.len()==11 && id.bytes().all(|c|c.is_ascii_alphanum
 fn classify(stderr:&str)->String {
     let text=stderr.to_ascii_lowercase();
     let mut codes=Vec::new();
-    if ["sign in", "sign-in", "not a bot", "captcha", "login required"].iter().any(|s|text.contains(s)) {codes.push("ytdlp_sign_in_or_bot_challenge");}
+    if ["sign in", "sign-in", "not a bot", "captcha", "login required"].iter().any(|s|text.contains(s)) {
+        // Keep the conservative session stop while reporting only fixed,
+        // non-identifying clues about what triggered it. A log prefix describes
+        // yt-dlp output, not proof of the provider's actual decision.
+        codes.push("ytdlp_sign_in_or_bot_challenge");
+        if text.contains("not a bot") {codes.push("ytdlp_challenge_bot_phrase");}
+        if text.contains("captcha") {codes.push("ytdlp_challenge_captcha_phrase");}
+        if text.contains("login required") {codes.push("ytdlp_challenge_login_required_phrase");}
+        if text.contains("sign in") || text.contains("sign-in") {codes.push("ytdlp_challenge_sign_in_phrase");}
+        if text.contains("error:") {codes.push("ytdlp_challenge_error_line");}
+        else if text.contains("warning:") {codes.push("ytdlp_challenge_warning_line");}
+        else if text.contains("[debug]") {codes.push("ytdlp_challenge_debug_line");}
+        else {codes.push("ytdlp_challenge_other_line");}
+    }
     if !text.contains("formats require a gvs po token") && (text.contains("http error 403") || text.contains("forbidden")) {codes.push("ytdlp_http_403");}
     if text.contains("no module named yt_dlp") {codes.push("ytdlp_python_module_missing");}
     if text.contains("requested format is not available") {codes.push("ytdlp_format_unavailable");}
@@ -59,7 +72,7 @@ impl DiagnosticCollector {
     }
     fn finish_line(&mut self) {
         let result=classify(&String::from_utf8_lossy(&self.line));
-        const ALLOWED:&[&str]=&["ytdlp_sign_in_or_bot_challenge","ytdlp_http_403","ytdlp_python_module_missing","ytdlp_format_unavailable","ytdlp_js_challenge_failed","ytdlp_js_solver_error","ytdlp_deno_detected","ytdlp_deno_not_detected","ytdlp_sabr_reported","ytdlp_js_runtime_unavailable","ytdlp_images_only","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_formats_drm_protected"];
+        const ALLOWED:&[&str]=&["ytdlp_sign_in_or_bot_challenge","ytdlp_challenge_bot_phrase","ytdlp_challenge_captcha_phrase","ytdlp_challenge_login_required_phrase","ytdlp_challenge_sign_in_phrase","ytdlp_challenge_error_line","ytdlp_challenge_warning_line","ytdlp_challenge_debug_line","ytdlp_challenge_other_line","ytdlp_http_403","ytdlp_python_module_missing","ytdlp_format_unavailable","ytdlp_js_challenge_failed","ytdlp_js_solver_error","ytdlp_deno_detected","ytdlp_deno_not_detected","ytdlp_sabr_reported","ytdlp_js_runtime_unavailable","ytdlp_images_only","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_formats_drm_protected"];
         for code in ALLOWED {if result.split(", ").any(|found|found==*code) && !self.codes.contains(code){self.codes.push(code);}}
         if self.overflow && !self.codes.contains(&"ytdlp_diagnostic_line_truncated") {self.codes.push("ytdlp_diagnostic_line_truncated");}
         self.line.clear();self.overflow=false;
@@ -136,10 +149,25 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<
         for code in ["ytdlp_deno_detected","ytdlp_formats_require_token","ytdlp_formats_missing_url","ytdlp_sabr_reported","ytdlp_diagnostic_line_truncated","ytdlp_format_unavailable"] {assert!(result.contains(code),"missing {code}: {result}");}
         assert!(!result.contains("secret"));assert!(!result.contains("ytdlp_http_403"));
     }
+    #[test] fn challenge_clues_are_private_and_do_not_change_session_stop() {
+        for (line, expected) in [
+            ("ERROR: Sign in to confirm you are not a bot https://private.invalid/x", "ytdlp_challenge_error_line"),
+            ("WARNING: login required C:\\Users\\secret", "ytdlp_challenge_warning_line"),
+            ("[debug] sign-in configuration private", "ytdlp_challenge_debug_line"),
+            ("YouTube is requiring a captcha challenge before playback", "ytdlp_challenge_captcha_phrase"),
+        ] {
+            let mut collector=DiagnosticCollector::default();collector.feed(line.as_bytes());
+            let result=collector.finish();
+            assert!(result.contains(expected),"{result}");
+            assert!(result.contains("ytdlp_sign_in_or_bot_challenge"));
+            for secret in ["private.invalid", "Users", "secret", "configuration private"] {assert!(!result.contains(secret));}
+        }
+    }
     #[test] fn validated_ids_and_classification_do_not_expose_messages() {
         assert_eq!(classify("C:\\private\\python.exe: No module named yt_dlp"),"ytdlp_python_module_missing");
         assert!(valid_id("dQw4w9WgXcQ"));assert!(!valid_id("../bad"));assert!(!valid_id("dQw4w9WgXc/"));
-        assert_eq!(classify("ERROR: Sign in to confirm you’re not a bot"),"ytdlp_sign_in_or_bot_challenge");
+        let challenge=classify("ERROR: Sign in to confirm you’re not a bot");
+        for code in ["ytdlp_sign_in_or_bot_challenge","ytdlp_challenge_sign_in_phrase","ytdlp_challenge_bot_phrase","ytdlp_challenge_error_line"] {assert!(challenge.contains(code));}
         assert_eq!(classify("ERROR: HTTP Error 403: Forbidden"),"ytdlp_http_403");
         assert_eq!(classify("secret https://private.example/token"),"ytdlp_fetch_failed");
         let result=classify("WARNING: Signature solving failed: Some formats may be missing. https://private.test/secret\nERROR: Requested format is not available");

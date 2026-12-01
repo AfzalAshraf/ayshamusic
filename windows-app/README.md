@@ -61,3 +61,5 @@ Settings can select a trusted local Python executable for the current session. I
 ## Manual audio tests
 
 Settings offers Automatic, WebM/Opus and M4A/MP4 AAC format selection, combined with either packaged yt-dlp or an explicitly selected Python module. Each click performs only the requested attempt; there is no automatic client rotation, retry, bypass or conversion. These are format and tool choices, not independent YouTube sources: when the provider exposes no audio URLs, all may fail. Errors record only the fixed mode and format codes, never paths or song details. The challenge stop remains active across all options.
+
+Challenge diagnostic clues are fixed categories for the matching phrase and yt-dlp log line prefix; a debug/error/warning label does not prove the provider issued a challenge. The broad conservative session stop is unchanged and no raw messages are included.
