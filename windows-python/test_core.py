@@ -19,7 +19,7 @@ class CoreTests(unittest.TestCase):
     def test_options_no_proxy_no_plugin_or_client_rotation(self):
         opts=core.Provider('deno.exe').options(core.SafeLog())
         self.assertEqual(opts['proxy'],'');self.assertEqual(opts['remote_components'],[])
-        self.assertEqual(opts['retries'],0);self.assertEqual(opts['extractor_args']['youtube']['player_client'],['web'])
+        self.assertEqual(opts['retries'],0);self.assertEqual(opts['extractor_args']['youtube']['player_client'],['visionos'])
         self.assertNotIn('postprocessors',opts);self.assertNotIn('bestvideo',core.SELECTOR)
     def test_bad_ids_and_cancellation_need_no_network(self):
         provider=core.Provider('not-present.exe'); cancel=threading.Event()

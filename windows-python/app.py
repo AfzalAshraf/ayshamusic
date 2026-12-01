@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QVBoxLayout, QMainWind
     QWidget, QPushButton, QLabel, QLineEdit, QListWidget, QFileDialog,
     QStackedWidget, QSlider, QPlainTextEdit, QDialog)
 from PySide6.QtCore import Qt
-from core import Provider, ProviderError, Cancelled, default_deno, local_files, VERSION
+from core import Provider, ProviderError, Cancelled, default_deno, local_files, VERSION, PLAYER_CLIENT
 
 STYLE = '''
 QWidget { background: #110e13; color: #f4eef2; font-family: Segoe UI; font-size: 14px; }
@@ -165,7 +165,7 @@ class Window(QMainWindow):
         duration=self.player.duration(); self.time.setText(self.clock(position)+' / '+(self.clock(duration) if duration>0 else '--:--'))
     def update_duration(self, duration): self.seek.setRange(0, max(0, duration)); self.update_position(self.player.position())
     def report(self):
-        lines=[f'Aysha Music Python Windows diagnostic report\nApp version: {VERSION}\nOnline source: Python yt-dlp (web client)\nNetwork route: direct (proxy disabled)']
+        lines=[f'Aysha Music Python Windows diagnostic report\nApp version: {VERSION}\nOnline source: Python yt-dlp ({PLAYER_CLIENT} client)\nNetwork route: direct (proxy disabled)']
         for i,(kind,codes) in enumerate(self.events,1): lines.append(f'{i}. Operation: {kind}\nError codes: '+', '.join(codes))
         lines.append('Privacy: no song names, local paths, URLs, credentials or raw provider messages are intentionally included. Review before sharing.')
         text='\n\n'.join(lines); dialog=QDialog(self); dialog.setWindowTitle('Diagnostic report'); dialog.resize(650,450)

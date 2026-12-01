@@ -6,7 +6,8 @@ import sys
 import tempfile
 import threading
 
-VERSION = '0.1.0'
+VERSION = '0.2.0'
+PLAYER_CLIENT = 'visionos'
 MAX_AUDIO = 64 * 1024 * 1024
 SELECTOR = 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
 VALID_ID = re.compile(r'^[A-Za-z0-9_-]{11}$')
@@ -48,7 +49,7 @@ class Provider:
                 'noplaylist': True, 'cachedir': False, 'proxy': '', 'socket_timeout': 15,
                 'retries': 0, 'fragment_retries': 0, 'extractor_retries': 0,
                 'remote_components': [], 'js_runtimes': {'deno': {'path': str(self.deno_path)}},
-                'extractor_args': {'youtube': {'player_client': ['web']}, 'youtube-ejs': {'jitless': ['true']}},
+                'extractor_args': {'youtube': {'player_client': [PLAYER_CLIENT]}, 'youtube-ejs': {'jitless': ['true']}},
                 'check_formats': False}
     def _run(self, func):
         # Serialize yt-dlp operations and stop the entire session on a challenge.

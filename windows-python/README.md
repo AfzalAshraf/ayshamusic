@@ -10,8 +10,9 @@ on the Windows Qt backend: a listed file may still be unsupported. No files in
 user folders are modified or deleted.
 
 Online playback has not been fixed or physically verified. The single web
-client previously reported SABR and no audio URLs. This Python rewrite keeps
-that one profile; it doesn't rotate clients, bypass sign-in/bot checks, or use
+client previously reported SABR and no audio URLs. This candidate explicitly
+uses the single VisionOS profile instead, with no automatic fallback. It doesn't
+rotate clients, bypass sign-in/bot checks, or use
 remote components. A challenge stops further online requests for the session.
 No re-encoding, auto-update, or Spotify integration. Downloads are temporary,
 up to 64 MiB, and playback begins only after downloading. Cancellation can be
