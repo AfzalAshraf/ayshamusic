@@ -126,6 +126,7 @@ struct Aysha {
     events:Vec<diagnostics::Event>, show_report:bool, last_player_error:String,
     local_songs:Vec<Value>,scanning:bool,local_notice:String,local_folder:Option<String>,provider_blocked:bool,
     page:Page, pending_title:String, now_playing:String, python_path:Option<std::path::PathBuf>, audio_choice:downloader::AudioChoice,
+    search_cache:Vec<(String,Vec<Value>)>, pending_query:String,
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Page { Home, Search, Library, Settings }
@@ -164,6 +165,10 @@ impl Aysha {
     fn send(&self,kind:&'static str,method:Method,path:String,body:Option<Value>) {let _=self.tx.send(RequestSpec{kind,method,path,body});}
     fn search(&mut self) {
         let q=self.query.trim();if q.is_empty() || q.chars().count()>200 {self.status="Enter a search of 1–200 characters.".into();return;}
+        if let Some((_,results))=self.search_cache.iter().find(|(key,_)|key==q) {
+            self.results=results.clone();self.status="Showing results from this session.".into();return;
+        }
+        self.pending_query=q.to_owned();
         let query=url::form_urlencoded::Serializer::new(String::new()).append_pair("q",q).finish();
         self.searching=true;self.status="Searching…".into();self.send("search",Method::GET,format!("/api/search?{query}"),None);
     }
@@ -186,7 +191,7 @@ impl eframe::App for Aysha {
         while let Ok(msg)=self.rx.try_recv() {
             match msg.result {
                 Ok(value)=> match msg.kind {
-                    "search"=>{self.searching=false;self.results=value.as_array().cloned().unwrap_or_default();self.status=if self.results.is_empty(){"No songs found."}else{"Choose a song."}.into();},
+                    "search"=>{self.searching=false;self.results=value.as_array().cloned().unwrap_or_default();if !self.results.is_empty(){if self.search_cache.len()>=10 {self.search_cache.remove(0);}self.search_cache.push((self.pending_query.clone(),self.results.clone()));}self.status=if self.results.is_empty(){"No songs found."}else{"Choose a song."}.into();},
                     "local-scan"|"local-restore"=>{
                         self.scanning=false;self.local_songs=value["items"].as_array().cloned().unwrap_or_default();
                         self.local_folder=value["folder"].as_str().map(str::to_owned);
@@ -385,7 +390,7 @@ fn main() -> eframe::Result {
         std::thread::sleep(Duration::from_secs(1));
     });
     let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None});
-    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto};
+    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new()};
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1120.0,760.0]).with_min_inner_size([580.0,480.0]),..Default::default()};
     eframe::run_native("Aysha Music",options,Box::new(|cc|{configure_style(&cc.egui_ctx);Ok(Box::new(app))}))
 }

@@ -7,6 +7,7 @@ use tokio::io::AsyncReadExt;
 const MAX_BYTES:usize=64*1024*1024;
 pub const VERSION:&str="2026.10.26";
 pub const DENO_VERSION:&str="2.9.8";
+const PLAYER_CLIENT_ARG:&str="youtube:player_client=visionos";
 // Prefer an available direct Opus/WebM stream; fall back to compatible AAC.
 const AUDIO_SELECTOR:&str="bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]";
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -82,7 +83,7 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<
     let runtime_arg=format!("deno:{}",runtime.to_str().ok_or("ytdlp_js_runtime_missing")?);
     let mut command=tokio::process::Command::new(exe);
     if python.is_some() {command.args(["-I","-m","yt_dlp"]);}
-    command.args(["--verbose","--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args","youtube:player_client=web","--extractor-args","youtube-ejs:jitless=true","-f",choice.selector(),"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
+    command.args(["--verbose","--ignore-config","--no-plugin-dirs","--no-cache-dir","--no-update","--no-playlist","--no-progress","--proxy","","--no-remote-components","--no-js-runtimes","--js-runtimes",&runtime_arg,"--no-check-formats","--retries","0","--fragment-retries","0","--extractor-retries","0","--socket-timeout","15","--max-filesize","64M","--extractor-args",PLAYER_CLIENT_ARG,"--extractor-args","youtube-ejs:jitless=true","-f",choice.selector(),"-o","-","--",&format!("https://www.youtube.com/watch?v={id}")]);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)] {command.creation_flags(0x08000000);}
     let mut child=command.spawn().map_err(|_|"ytdlp_start_failed".to_string())?;
@@ -119,6 +120,7 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn player_uses_one_approved_client() { assert_eq!(PLAYER_CLIENT_ARG,"youtube:player_client=visionos"); }
     #[test] fn user_choices_never_accept_unknown_or_video_formats() {
         assert!(AudioChoice::from_str("unknown").is_none());
         for name in ["auto","opus","aac"] {let choice=AudioChoice::from_str(name).unwrap();assert!(choice.selector().starts_with("bestaudio["));assert!(!choice.selector().contains("bestvideo"));}
