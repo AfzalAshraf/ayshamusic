@@ -129,7 +129,7 @@ struct Aysha {
     search_cache:Vec<(String,Vec<Value>)>, pending_query:String,
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Page { Home, Search, Library, Settings }
+enum Page { Home, Explore, Search, Library, Settings }
 const ROSE:Color32=Color32::from_rgb(248,105,130);
 const MUTED:Color32=Color32::from_rgb(169,158,169);
 fn clock(seconds:f64)->String {
@@ -137,10 +137,27 @@ fn clock(seconds:f64)->String {
     format!("{}:{:02}",seconds/60,seconds%60)
 }
 fn navigation(ui:&mut egui::Ui,page:&mut Page) {
-    for (name,target) in [("Home",Page::Home),("Search",Page::Search),("Your library",Page::Library),("Settings",Page::Settings)] {
+    for (name,target) in [("Home",Page::Home),("Explore",Page::Explore),("Search",Page::Search),("Your library",Page::Library),("Settings",Page::Settings)] {
         if ui.selectable_label(*page==target,name).clicked(){*page=target;}
     }
 }
+#[derive(Clone,Copy)]
+enum PlayerIcon { Play, Pause, Stop }
+fn icon_button(ui:&mut egui::Ui,icon:PlayerIcon,enabled:bool,label:&str)->egui::Response {
+    let (rect,response)=ui.allocate_exact_size(egui::vec2(42.0,42.0),egui::Sense::click());
+    let response=response.on_hover_text(label);
+    let color=if enabled {Color32::from_rgb(245,239,243)} else {Color32::from_rgb(105,95,103)};
+    let painter=ui.painter();
+    painter.circle_filled(rect.center(),21.0,if enabled && response.hovered(){Color32::from_rgb(100,53,68)}else{Color32::from_rgb(45,35,44)});
+    let c=rect.center();
+    match icon {
+        PlayerIcon::Play=>{painter.add(egui::Shape::convex_polygon(vec![c+egui::vec2(-6.0,-9.0),c+egui::vec2(-6.0,9.0),c+egui::vec2(9.0,0.0)],color,egui::Stroke::NONE));},
+        PlayerIcon::Pause=>{for x in [-6.0,2.0] {painter.rect_filled(egui::Rect::from_min_size(c+egui::vec2(x,-8.0),egui::vec2(4.0,16.0)),1.0,color);}},
+        PlayerIcon::Stop=>{painter.rect_filled(egui::Rect::from_center_size(c,egui::vec2(14.0,14.0)),1.0,color);},
+    }
+    response
+}
+const EXPLORE_CATEGORIES:[(&str,&str);8]=[("Jazz","Jazz"),("Malayalam","Malayalam"),("Tamil","Tamil"),("Hindi","Hindi"),("Enrique","Enrique"),("English Love Songs","English love songs"),("Lofi","Lofi"),("Arabic","Arabic")];
 fn configure_style(ctx:&egui::Context) {
     let mut style=(*ctx.style()).clone();
     style.visuals=egui::Visuals::dark();
@@ -232,15 +249,17 @@ impl eframe::App for Aysha {
                     ui.label(RichText::new(if self.starting {"Preparing audio"} else {state.as_str()}).size(11.0).color(MUTED));
                 });
                 ui.add_space(20.0);
-                let (label,route)=if state=="playing" {("Pause","/api/pause")}else{("Play","/api/resume")};
-                if ui.add_enabled(!self.starting && (state=="playing" || state=="paused"),egui::Button::new(label)).clicked(){self.send("control",Method::POST,route.into(),Some(json!({})));}
-                if ui.add_enabled(self.starting || state=="playing" || state=="paused",egui::Button::new("Stop")).clicked(){
+                let (icon,label,route)=if state=="playing" {(PlayerIcon::Pause,"Pause","/api/pause")}else{(PlayerIcon::Play,"Resume","/api/resume")};
+                let can_toggle=!self.starting && (state=="playing" || state=="paused");
+                if icon_button(ui,icon,can_toggle,label).clicked() && can_toggle {self.send("control",Method::POST,route.into(),Some(json!({})));}
+                let can_stop=self.starting || state=="playing" || state=="paused";
+                if icon_button(ui,PlayerIcon::Stop,can_stop,"Stop").clicked() && can_stop {
                     self.starting=false;self.now_playing.clear();self.status="Stopped.".into();self.send("control",Method::POST,"/api/stop".into(),Some(json!({})));
                 }
                 ui.label(RichText::new(format!("{} / {}",clock(position),duration.map(clock).unwrap_or_else(||"--:--".into()))).color(MUTED).size(12.0));
             });
             let fraction=duration.map(|d|(position/d).clamp(0.0,1.0) as f32).unwrap_or(0.0);
-            ui.add(egui::ProgressBar::new(fraction).desired_width(ui.available_width()).fill(ROSE));
+            ui.add(egui::ProgressBar::new(fraction).desired_width(ui.available_width()).fill(ROSE)).on_hover_text("Playback position. Seeking is not available in this Windows candidate yet.");
         });
         if wide {
             egui::SidePanel::left("navigation").resizable(false).exact_width(190.0).frame(egui::Frame::NONE.fill(Color32::from_rgb(22,18,23)).inner_margin(egui::Margin::symmetric(18,24))).show(ctx,|ui| {
@@ -271,6 +290,17 @@ impl eframe::App for Aysha {
                         ui.add_space(22.0);ui.label(RichText::new("Your library").size(20.0).strong());
                         ui.label(RichText::new(&self.local_notice).color(MUTED));
                         ui.add_space(12.0);ui.label(RichText::new(&self.status).color(MUTED));
+                    },
+                    Page::Explore=>{
+                        ui.label(RichText::new("DISCOVER SOMETHING NEW").size(11.0).color(ROSE).strong());
+                        ui.label(RichText::new("Explore").size(30.0).strong());
+                        ui.label(RichText::new("Choose a category to search for music, like on Android.").color(MUTED));
+                        ui.add_space(16.0);
+                        let mut category=None;
+                        ui.horizontal_wrapped(|ui| {for (label,query) in EXPLORE_CATEGORIES {if ui.add_enabled(!self.searching,egui::Button::new(label)).clicked(){category=Some(query);}}});
+                        if let Some(query)=category {self.query=query.to_owned();self.page=Page::Search;self.search();}
+                        ui.add_space(20.0);
+                        ui.label(RichText::new("Categories search the online catalog; availability can vary.").color(MUTED));
                     },
                     Page::Search=>{
                         ui.label(RichText::new("DISCOVER").size(11.0).color(ROSE).strong());
@@ -398,6 +428,11 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explore_categories_match_android() {
+        assert_eq!(EXPLORE_CATEGORIES.len(),8);
+        assert!(EXPLORE_CATEGORIES.iter().any(|(_,q)|*q=="English love songs"));
+    }
     #[test]
     fn challenge_is_terminal_but_format_error_is_not_challenge() {
         assert!(online_challenge("ytdlp_sign_in_or_bot_challenge"));
