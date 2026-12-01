@@ -65,3 +65,5 @@ Settings offers Automatic, WebM/Opus and M4A/MP4 AAC format selection, combined 
 Challenge diagnostic clues are fixed categories for the matching phrase and yt-dlp log line prefix; a debug/error/warning label does not prove the provider issued a challenge. The broad conservative session stop is unchanged and no raw messages are included.
 
 Explore uses the same eight category searches as Android. The Rust player has symbol play/pause and stop controls. Its progress display is not yet seekable: the shared Rust PCM playback path does not currently expose seeking. Do not assume it is an interactive seek bar. Online extraction remains a separate packaged yt-dlp/Python executable and Deno runtime; this is not yet a fully Rust application.
+
+Explore now searches the category followed by “songs”, matching Android instead of searching only the bare category. This improves the query but cannot guarantee every provider result is a song. The downloader still waits for the full audio before starting; accelerated Rust network playback is not implemented or benchmarked in this candidate.

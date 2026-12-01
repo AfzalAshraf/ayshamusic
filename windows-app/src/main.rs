@@ -158,6 +158,8 @@ fn icon_button(ui:&mut egui::Ui,icon:PlayerIcon,enabled:bool,label:&str)->egui::
     response
 }
 const EXPLORE_CATEGORIES:[(&str,&str);8]=[("Jazz","Jazz"),("Malayalam","Malayalam"),("Tamil","Tamil"),("Hindi","Hindi"),("Enrique","Enrique"),("English Love Songs","English love songs"),("Lofi","Lofi"),("Arabic","Arabic")];
+// Android Explore searches for the category plus "songs", not the bare name.
+fn category_search(category:&str)->String {format!("{category} songs")}
 fn configure_style(ctx:&egui::Context) {
     let mut style=(*ctx.style()).clone();
     style.visuals=egui::Visuals::dark();
@@ -298,7 +300,7 @@ impl eframe::App for Aysha {
                         ui.add_space(16.0);
                         let mut category=None;
                         ui.horizontal_wrapped(|ui| {for (label,query) in EXPLORE_CATEGORIES {if ui.add_enabled(!self.searching,egui::Button::new(label)).clicked(){category=Some(query);}}});
-                        if let Some(query)=category {self.query=query.to_owned();self.page=Page::Search;self.search();}
+                        if let Some(query)=category {self.query=category_search(query);self.page=Page::Search;self.search();}
                         ui.add_space(20.0);
                         ui.label(RichText::new("Categories search the online catalog; availability can vary.").color(MUTED));
                     },
@@ -432,6 +434,8 @@ mod tests {
     fn explore_categories_match_android() {
         assert_eq!(EXPLORE_CATEGORIES.len(),8);
         assert!(EXPLORE_CATEGORIES.iter().any(|(_,q)|*q=="English love songs"));
+        assert_eq!(category_search("Malayalam"),"Malayalam songs");
+        assert_eq!(category_search("English love songs"),"English love songs songs");
     }
     #[test]
     fn challenge_is_terminal_but_format_error_is_not_challenge() {
