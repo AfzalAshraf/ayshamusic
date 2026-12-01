@@ -5,6 +5,7 @@ mod downloader;
 mod local_library;
 mod local_audio;
 mod opus_source;
+#[cfg(test)] mod progressive_buffer;
 mod library_settings;
 
 use axum::{body::{to_bytes, Body}, http::{Method, Request}};
