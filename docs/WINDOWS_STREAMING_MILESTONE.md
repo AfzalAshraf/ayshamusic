@@ -11,7 +11,7 @@ confirmed v0.15.0 played, not the experimental streaming path.
 1. **Offline buffer and decoder feasibility (in progress):** bounded ordered
    bytes, wake on cancellation, report error even if a demuxer interprets it as
    EOF; decode synthetic WebM/Opus before the producer finishes. Test truncated
-   and delayed data. Current buffer retains up to its cap, not a rolling queue.
+   and delayed data. The buffer now discards consumed bytes, but its unread queue may still grow to the 64 MiB total transfer cap; it is not a fixed-size ring.
 2. **Transport integration:** feed downloader stdout into the buffer without
    blocking UI/audio callback. Own/kill subprocess and stderr tasks on every
    exit; cap bytes, duration, stalled reads and workers. Stop/replace must wake
@@ -37,3 +37,6 @@ provider probes, raw diagnostics, browser cookies, or re-encoding.
 
 ## Candidate 0.16.0
 WebM/Opus stdout now feeds the progressive buffer and native decoder; the existing bounded PCM worker keeps blocking reads off the audio callback. AAC/MP4 uses the same transfer but waits for complete bytes. Transfer cancellation follows the play generation and reports only fixed categories. A single yt-dlp extraction remains, and its startup latency is not eliminated. Live provider and physical-PC playback, full decoder/cancellation integration and startup timing remain unverified. No parallel ranges or seek are implemented.
+
+## Candidate 0.16.2
+Consumed compressed bytes are dropped and large mostly-empty allocations shrink, while the total download limit remains 64 MiB. This reduces retained bytes after consumption, not a measured process-RAM guarantee. Extraction and audio delivery are unchanged. The previous song may remain audible while another is connecting; status text now explains this. Further work: measured extraction/decoder latency, bounded backpressure, AAC streaming, and safe seek.

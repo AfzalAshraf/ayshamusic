@@ -1,28 +1,27 @@
-//! Experimental bounded sequential input for a future progressive decoder.
-//! Not wired into playback: decoder/container and cancellation integration are
-//! release gates. This module never fetches media or starts provider requests.
-use std::{io::{self,Read,Seek,SeekFrom},sync::{Arc,Condvar,Mutex},time::Duration};
+//! Bounded, non-seekable compressed input for online playback. Consumed bytes
+//! are discarded; the total transfer limit remains enforced independently.
+use std::{collections::VecDeque,io::{self,Read,Seek,SeekFrom},sync::{Arc,Condvar,Mutex},time::Duration};
 use symphonia::core::io::MediaSource;
 
-struct State {data:Vec<u8>,finished:bool,error:Option<&'static str>,cancelled:bool}
+struct State {data:VecDeque<u8>,total:usize,finished:bool,error:Option<&'static str>,cancelled:bool}
 struct Inner {state:Mutex<State>,changed:Condvar,limit:usize,health:Arc<Mutex<Option<String>>>}
 #[derive(Clone)]
 pub struct Producer(Arc<Inner>);
-pub struct ProgressiveReader {inner:Arc<Inner>,pos:usize}
+pub struct ProgressiveReader {inner:Arc<Inner>}
 
 pub fn buffer(limit:usize)->(Producer,ProgressiveReader) {
-    let inner=Arc::new(Inner{state:Mutex::new(State{data:Vec::new(),finished:false,error:None,cancelled:false}),changed:Condvar::new(),limit,health:Arc::new(Mutex::new(None))});
-    (Producer(inner.clone()),ProgressiveReader{inner,pos:0})
+    let inner=Arc::new(Inner{state:Mutex::new(State{data:VecDeque::new(),total:0,finished:false,error:None,cancelled:false}),changed:Condvar::new(),limit,health:Arc::new(Mutex::new(None))});
+    (Producer(inner.clone()),ProgressiveReader{inner})
 }
 impl Producer {
     pub fn health(&self)->Arc<Mutex<Option<String>>> {self.0.health.clone()}
     pub fn push(&self,bytes:&[u8])->io::Result<()> {
         let mut state=self.0.state.lock().unwrap();
         if state.cancelled || state.finished {return Err(io::Error::other("stream_closed"));}
-        if bytes.len()>self.0.limit.saturating_sub(state.data.len()) {
+        if bytes.len()>self.0.limit.saturating_sub(state.total) {
             *self.0.health.lock().unwrap()=Some("stream_size_limit".into());state.error=Some("stream_size_limit");state.finished=true;self.0.changed.notify_all();return Err(io::Error::other("stream_size_limit"));
         }
-        state.data.extend_from_slice(bytes);self.0.changed.notify_all();Ok(())
+        state.total+=bytes.len();state.data.extend(bytes.iter().copied());self.0.changed.notify_all();Ok(())
     }
     pub fn finish(&self,error:Option<&'static str>) {
         let mut state=self.0.state.lock().unwrap();
@@ -40,7 +39,18 @@ impl Read for ProgressiveReader {
         let mut state=self.inner.state.lock().unwrap();
         loop {
             if state.cancelled{return Err(io::Error::other("stream_cancelled"));}
-            if self.pos<state.data.len() {let count=out.len().min(state.data.len()-self.pos);out[..count].copy_from_slice(&state.data[self.pos..self.pos+count]);self.pos+=count;return Ok(count);}
+            if !state.data.is_empty() {
+                let count=out.len().min(state.data.len());
+                let (front,back)=state.data.as_slices();let first=count.min(front.len());
+                out[..first].copy_from_slice(&front[..first]);out[first..count].copy_from_slice(&back[..count-first]);
+                state.data.drain(..count);
+                // Return unusually large allocations once most compressed data
+                // has been consumed; don't resize on every read.
+                if state.data.capacity()>512*1024 && state.data.len()<state.data.capacity()/4 {
+                    let target=(state.data.len()*2).max(256*1024);state.data.shrink_to(target);
+                }
+                return Ok(count);
+            }
             if state.finished {return match state.error {Some(e)=>Err(io::Error::other(e)),None=>Ok(0)};}
             let (next,timeout)=self.inner.changed.wait_timeout(state,Duration::from_secs(30)).unwrap();state=next;
             if timeout.timed_out(){return Err(io::Error::new(io::ErrorKind::TimedOut,"stream_stalled"));}
@@ -80,6 +90,14 @@ impl MediaSource for ProgressiveReader {fn is_seekable(&self)->bool{false}fn byt
     #[test] fn transfer_error_is_shared_even_if_decoder_maps_it_to_eof() {
         let (producer,_reader)=buffer(10);let health=producer.health();producer.finish(Some("stream_transfer_failed"));
         assert_eq!(health.lock().unwrap().as_deref(),Some("stream_transfer_failed"));
+    }
+    #[test] fn consumed_bytes_are_released_but_total_transfer_limit_remains() {
+        let (producer,mut reader)=buffer(1024*1024);
+        producer.push(&vec![7;800*1024]).unwrap();
+        let mut received=vec![0;750*1024];reader.read_exact(&mut received).unwrap();
+        assert!(received.iter().all(|&v|v==7));
+        {let state=producer.0.state.lock().unwrap();assert_eq!(state.data.len(),50*1024);assert!(state.data.capacity()<800*1024);}
+        assert!(producer.push(&vec![9;300*1024]).is_err(),"limit applies to total bytes, not only unread bytes");
     }
     #[test] fn cancellation_wakes_a_blocked_reader() {
         let (p,mut r)=buffer(10);let (ready_tx,ready_rx)=std::sync::mpsc::channel();

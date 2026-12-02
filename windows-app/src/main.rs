@@ -229,7 +229,7 @@ impl Aysha {
         let Some(id)=track["id"].as_str() else{return};
         self.pending_title=track["title"].as_str().unwrap_or("Online song").chars().take(200).collect();
         self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"python_path":self.python_path.as_ref().and_then(|p|p.to_str()),"audio_choice":match self.audio_choice {downloader::AudioChoice::Auto=>"auto",downloader::AudioChoice::Opus=>"opus",downloader::AudioChoice::Aac=>"aac"}})));
-        self.starting=true;self.status="Connecting to the audio source… Opus can start while downloading; AAC may need the full file.".into();
+        self.starting=true;self.status="Connecting to the selected song… The previous song may continue until it is ready.".into();
     }
 }
 impl eframe::App for Aysha {
