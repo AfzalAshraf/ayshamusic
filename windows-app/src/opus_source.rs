@@ -13,7 +13,14 @@ pub struct OpusSource {
 impl OpusSource {
     pub fn new(bytes:Vec<u8>)->Result<(Self,Arc<Mutex<Option<String>>>),String> {
         if bytes.len()<4 || bytes.len()>64*1024*1024 || bytes[..4]!=[0x1a,0x45,0xdf,0xa3] {return Err("opus_container_invalid".into());}
-        let stream=MediaSourceStream::new(Box::new(Cursor::new(bytes)),Default::default());
+        Self::from_input(Box::new(Cursor::new(bytes)),Arc::new(Mutex::new(None)))
+    }
+    #[cfg(test)]
+    pub fn progressive(input:crate::progressive_buffer::ProgressiveReader, health:Arc<Mutex<Option<String>>>)->Result<(Self,Arc<Mutex<Option<String>>>),String> {
+        Self::from_input(Box::new(input),health)
+    }
+    fn from_input(input:Box<dyn symphonia::core::io::MediaSource>,health:Arc<Mutex<Option<String>>>)->Result<(Self,Arc<Mutex<Option<String>>>),String> {
+        let stream=MediaSourceStream::new(input,Default::default());
         let mut hint=Hint::new();hint.with_extension("webm");
         let mut format=symphonia::default::get_probe().format(&hint,stream,&FormatOptions::default(),&MetadataOptions::default()).map_err(|_|"opus_container_invalid".to_owned())?.format;
         let track=format.tracks().iter().find(|t|t.codec_params.codec==CODEC_TYPE_OPUS).ok_or("opus_track_missing")?;
@@ -34,7 +41,6 @@ impl OpusSource {
         };
         let channels=ChannelCount::new(first.0.channels.count() as u16).ok_or("opus_audio_parameters_invalid")?;
         let rate=SampleRate::new(first.0.rate).ok_or("opus_audio_parameters_invalid")?;
-        let health=Arc::new(Mutex::new(None));
         Ok((Self{format,decoder,track_id,samples:first.1,index:0,channels,rate,duration,health:health.clone(),ended:false},health))
     }
     fn next_packet(&mut self)->bool {

@@ -7,9 +7,9 @@ flowchart LR
   UI["Rust egui window\nwindows-app/src/main.rs"] -->|search and controls| Backend["Rust router\nsrc/lib.rs"]
   UI -->|online play| Download["yt-dlp.exe\nwindows-app/src/downloader.rs"]
   Download -->|local JS provider component| JS["Deno runtime executable"]
-  Download -->|bounded AAC MP4 bytes| Audio["Rust player\nsrc/player.rs"]
+  Download -->|full bounded WebM/Opus or AAC/MP4 bytes| Audio["Rust player\nsrc/player.rs"]
   UI -->|choose local file or folder| Library["Local library\nwindows-app/src/local_library.rs"]
-  Library -->|user-selected M4A| Audio
+  Library -->|user-selected supported audio| Audio
   UI -->|remember or forget chosen folder| Settings["Local SQLite settings\nwindows-app/src/library_settings.rs"]
   UI --> Report["Privacy-filtered report\nwindows-app/src/diagnostics.rs"]
   Backend --> Audio
@@ -17,3 +17,5 @@ flowchart LR
 ```
 
 The user selected packaged yt-dlp for the Windows online component. It includes Python and is not a Rust rewrite. A pinned local Deno runtime was also explicitly approved for the web client's JavaScript compatibility. No auto-updater, separate Python or Deno installation, browser, or external Aysha server is used. Some provider content may remain unavailable. The local folder browser and offline M4A player do not use the provider. CI covers offline fixtures; it does not establish live-provider or physical-PC playback. Android is a separate Media3-based application with its own restrictions.
+
+Experimental progressive input and decoder tests live in `windows-app/src/progressive_buffer.rs`; this is not yet connected to the production downloader. See `docs/WINDOWS_STREAMING_MILESTONE.md` for the gates and current state.
