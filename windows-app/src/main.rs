@@ -135,6 +135,13 @@ struct Aysha {
     local_songs:Vec<Value>,scanning:bool,local_notice:String,local_folder:Option<String>,provider_blocked:bool,
     page:Page, pending_title:String, now_playing:String, python_path:Option<std::path::PathBuf>, audio_choice:downloader::AudioChoice,
     search_cache:Vec<(String,Vec<Value>)>, pending_query:String,
+    queue:Vec<QueueItem>, queue_index:Option<usize>,
+}
+#[derive(Clone)]
+enum QueueItem { Online(Value), Local(String) }
+fn adjacent_index(index:Option<usize>, len:usize, forward:bool)->Option<usize> {
+    let index=index.filter(|&i|i<len)?;
+    if forward {index.checked_add(1).filter(|&i|i<len)} else {index.checked_sub(1)}
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Page { Home, Explore, Search, Library, Settings }
@@ -150,7 +157,7 @@ fn navigation(ui:&mut egui::Ui,page:&mut Page) {
     }
 }
 #[derive(Clone,Copy)]
-enum PlayerIcon { Play, Pause, Stop }
+enum PlayerIcon { Previous, Play, Pause, Stop, Next }
 fn icon_button(ui:&mut egui::Ui,icon:PlayerIcon,enabled:bool,label:&str)->egui::Response {
     let (rect,response)=ui.allocate_exact_size(egui::vec2(42.0,42.0),egui::Sense::click());
     let response=response.on_hover_text(label);
@@ -159,6 +166,11 @@ fn icon_button(ui:&mut egui::Ui,icon:PlayerIcon,enabled:bool,label:&str)->egui::
     painter.circle_filled(rect.center(),21.0,if enabled && response.hovered(){Color32::from_rgb(100,53,68)}else{Color32::from_rgb(45,35,44)});
     let c=rect.center();
     match icon {
+        PlayerIcon::Previous|PlayerIcon::Next=>{
+            let direction=if matches!(icon,PlayerIcon::Next){1.0}else{-1.0};
+            painter.add(egui::Shape::convex_polygon(vec![c+egui::vec2(-direction*6.0,-8.0),c+egui::vec2(-direction*6.0,8.0),c+egui::vec2(direction*5.0,0.0)],color,egui::Stroke::NONE));
+            painter.rect_filled(egui::Rect::from_center_size(c+egui::vec2(direction*7.0,0.0),egui::vec2(2.5,16.0)),1.0,color);
+        },
         PlayerIcon::Play=>{painter.add(egui::Shape::convex_polygon(vec![c+egui::vec2(-6.0,-9.0),c+egui::vec2(-6.0,9.0),c+egui::vec2(9.0,0.0)],color,egui::Stroke::NONE));},
         PlayerIcon::Pause=>{for x in [-6.0,2.0] {painter.rect_filled(egui::Rect::from_min_size(c+egui::vec2(x,-8.0),egui::vec2(4.0,16.0)),1.0,color);}},
         PlayerIcon::Stop=>{painter.rect_filled(egui::Rect::from_center_size(c,egui::vec2(14.0,14.0)),1.0,color);},
@@ -198,6 +210,13 @@ impl Aysha {
         self.pending_query=q.to_owned();
         let query=url::form_urlencoded::Serializer::new(String::new()).append_pair("q",q).finish();
         self.searching=true;self.status="Searching…".into();self.send("search",Method::GET,format!("/api/search?{query}"),None);
+    }
+    fn queue_play(&mut self,index:usize) {
+        if self.starting {return;}
+        let Some(item)=self.queue.get(index).cloned() else{return;};
+        if matches!(item,QueueItem::Online(_)) && self.provider_blocked {return;}
+        self.queue_index=Some(index);
+        match item {QueueItem::Online(track)=>self.play(track),QueueItem::Local(path)=>self.play_local(&path)}
     }
     fn play_local(&mut self,path:&str) {
         if self.starting{return;}
@@ -259,9 +278,15 @@ impl eframe::App for Aysha {
                     ui.label(RichText::new(if self.starting {"Preparing audio"} else {state.as_str()}).size(11.0).color(MUTED));
                 });
                 ui.add_space(20.0);
+                let prev=adjacent_index(self.queue_index,self.queue.len(),false);
+                let next=adjacent_index(self.queue_index,self.queue.len(),true);
+                let prev_enabled=!self.starting && prev.is_some();
+                if icon_button(ui,PlayerIcon::Previous,prev_enabled,"Previous in current list").clicked() && prev_enabled {self.queue_play(prev.unwrap());}
                 let (icon,label,route)=if state=="playing" {(PlayerIcon::Pause,"Pause","/api/pause")}else{(PlayerIcon::Play,"Resume","/api/resume")};
                 let can_toggle=!self.starting && (state=="playing" || state=="paused");
                 if icon_button(ui,icon,can_toggle,label).clicked() && can_toggle {self.send("control",Method::POST,route.into(),Some(json!({})));}
+                let next_enabled=!self.starting && next.is_some();
+                if icon_button(ui,PlayerIcon::Next,next_enabled,"Next in current list").clicked() && next_enabled {self.queue_play(next.unwrap());}
                 let can_stop=self.starting || state=="playing" || state=="paused";
                 if icon_button(ui,PlayerIcon::Stop,can_stop,"Stop").clicked() && can_stop {
                     self.starting=false;self.now_playing.clear();self.status="Stopped.".into();self.send("control",Method::POST,"/api/stop".into(),Some(json!({})));
@@ -336,7 +361,7 @@ impl eframe::App for Aysha {
                                 });
                             });
                         }
-                        if let Some(index)=selected {self.play(self.results[index].clone());}
+                        if let Some(index)=selected {self.queue=self.results.iter().cloned().map(QueueItem::Online).collect();self.queue_play(index);}
                     },
                     Page::Library=>{
                         ui.label(RichText::new("YOUR COLLECTION").size(11.0).color(ROSE).strong());
@@ -345,7 +370,7 @@ impl eframe::App for Aysha {
                         ui.horizontal_wrapped(|ui| {
                             if ui.add_enabled(!self.starting,egui::Button::new("Open audio file…")).clicked() {
                                 if let Some(path)=rfd::FileDialog::new().add_filter("Supported audio", &["m4a", "mp3", "wav", "flac", "ogg", "webm"]).pick_file() {
-                                    if let Some(path)=path.to_str(){self.play_local(path);} else {self.status="Could not read this file name.".into();}
+                                    if let Some(path)=path.to_str(){self.queue=vec![QueueItem::Local(path.to_owned())];self.queue_play(0);} else {self.status="Could not read this file name.".into();}
                                 }
                             }
                             if ui.add_enabled(!self.scanning,egui::Button::new("Choose music folder…")).clicked() {
@@ -370,7 +395,10 @@ impl eframe::App for Aysha {
                                 });
                             });
                         }
-                        if let Some(path)=selected{self.play_local(&path);}
+                        if let Some(path)=selected {
+                            self.queue=self.local_songs.iter().filter_map(|track|track["path"].as_str().map(|p|QueueItem::Local(p.to_owned()))).collect();
+                            if let Some(index)=self.queue.iter().position(|item|matches!(item,QueueItem::Local(p) if p==&path)){self.queue_play(index);}
+                        }
                     },
                     Page::Settings=>{
                         ui.label(RichText::new("YOUR APP").size(11.0).color(ROSE).strong());
@@ -418,7 +446,8 @@ impl eframe::App for Aysha {
             });
             self.show_report=open;
         }
-        ctx.request_repaint_after(Duration::from_millis(250));
+        // Show the ready/error response promptly while a song is starting.
+        ctx.request_repaint_after(Duration::from_millis(if self.starting {50} else {250}));
     }
 }
 
@@ -430,7 +459,7 @@ fn main() -> eframe::Result {
         std::thread::sleep(Duration::from_secs(1));
     });
     let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None});
-    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new()};
+    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None};
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1120.0,760.0]).with_min_inner_size([580.0,480.0]),..Default::default()};
     eframe::run_native("Aysha Music",options,Box::new(|cc|{configure_style(&cc.egui_ctx);Ok(Box::new(app))}))
 }
@@ -444,6 +473,15 @@ mod tests {
         assert!(EXPLORE_CATEGORIES.iter().any(|(_,q)|*q=="English love songs"));
         assert_eq!(category_search("Malayalam"),"Malayalam songs");
         assert_eq!(category_search("English love songs"),"English love songs songs");
+    }
+    #[test]
+    fn queue_navigation_stops_at_list_edges() {
+        assert_eq!(adjacent_index(None,3,true),None);
+        assert_eq!(adjacent_index(Some(0),3,false),None);
+        assert_eq!(adjacent_index(Some(0),3,true),Some(1));
+        assert_eq!(adjacent_index(Some(2),3,true),None);
+        assert_eq!(adjacent_index(Some(2),3,false),Some(1));
+        assert_eq!(adjacent_index(Some(3),3,false),None);
     }
     #[test]
     fn challenge_is_terminal_but_format_error_is_not_challenge() {
