@@ -34,3 +34,6 @@ No 8–16-way transfer is enabled: it is not necessary for sequential startup,
 can increase contention or refusal, and needs independent range-validation and
 permission/compatibility evaluation before consideration. No auto-update,
 provider probes, raw diagnostics, browser cookies, or re-encoding.
+
+## Candidate 0.16.0
+WebM/Opus stdout now feeds the progressive buffer and native decoder; the existing bounded PCM worker keeps blocking reads off the audio callback. AAC/MP4 uses the same transfer but waits for complete bytes. Transfer cancellation follows the play generation and reports only fixed categories. A single yt-dlp extraction remains, and its startup latency is not eliminated. Live provider and physical-PC playback, full decoder/cancellation integration and startup timing remain unverified. No parallel ranges or seek are implemented.

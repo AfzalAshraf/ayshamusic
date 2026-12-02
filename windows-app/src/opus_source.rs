@@ -15,7 +15,6 @@ impl OpusSource {
         if bytes.len()<4 || bytes.len()>64*1024*1024 || bytes[..4]!=[0x1a,0x45,0xdf,0xa3] {return Err("opus_container_invalid".into());}
         Self::from_input(Box::new(Cursor::new(bytes)),Arc::new(Mutex::new(None)))
     }
-    #[cfg(test)]
     pub fn progressive(input:crate::progressive_buffer::ProgressiveReader, health:Arc<Mutex<Option<String>>>)->Result<(Self,Arc<Mutex<Option<String>>>),String> {
         Self::from_input(Box::new(input),health)
     }
@@ -48,7 +47,7 @@ impl OpusSource {
             let packet=match self.format.next_packet() {
                 Ok(packet)=>packet,
                 Err(Error::IoError(error)) if error.kind()==std::io::ErrorKind::UnexpectedEof=>{self.ended=true;return false;},
-                Err(_)=>{*self.health.lock().unwrap()=Some("opus_read_failed".into());self.ended=true;return false;},
+                Err(_)=>{let mut health=self.health.lock().unwrap();if health.is_none(){*health=Some("opus_read_failed".into());}self.ended=true;return false;},
             };
             if packet.track_id()!=self.track_id {continue;}
             let audio=match self.decoder.decode(&packet) {Ok(audio)=>audio,Err(_)=>{*self.health.lock().unwrap()=Some("opus_decode_failed".into());self.ended=true;return false;}};

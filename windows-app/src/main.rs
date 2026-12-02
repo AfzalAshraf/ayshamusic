@@ -5,7 +5,7 @@ mod downloader;
 mod local_library;
 mod local_audio;
 mod opus_source;
-#[cfg(test)] mod progressive_buffer;
+mod progressive_buffer;
 mod library_settings;
 
 use axum::{body::{to_bytes, Body}, http::{Method, Request}};
@@ -45,11 +45,18 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                         let python=request.body.as_ref().and_then(|v|v["python_path"].as_str()).map(std::path::PathBuf::from);
                         let mode=if python.is_some(){"ytdlp_python_mode"}else{"ytdlp_packaged_mode"};
                         let choice=downloader::AudioChoice::from_str(request.body.as_ref().and_then(|v|v["audio_choice"].as_str()).unwrap_or("auto")).ok_or("audio_choice_invalid")?;
-                        let bytes=downloader::fetch(id,generation.clone(),seq,python,choice).await.map_err(|e|format!("{e}, {mode}, {}",choice.code()))?;
-                        if bytes.len()>=4 && bytes[..4]==[0x1a,0x45,0xdf,0xa3] {
-                            let (source,health)=tokio::task::spawn_blocking(move || opus_source::OpusSource::new(bytes)).await.map_err(|_|"opus_decoder_unavailable".to_owned())??;
-                            ayshamusic::windows_play_decoded_source(Box::new(source),health,generation.clone(),seq).await?;
-                        } else {ayshamusic::windows_play_audio_bytes(bytes,generation.clone(),seq).await?;}
+                        let input=downloader::fetch_progressive(id,generation.clone(),seq,python,choice,provider_blocked.clone()).await.map_err(|e|format!("{e}, {mode}, {}",choice.code()))?;
+                        match input {
+                            downloader::Input::Webm(reader,health) => {
+                                let decoder_health=health.clone();
+                                let (source,health)=tokio::task::spawn_blocking(move || opus_source::OpusSource::progressive(reader,decoder_health)).await.map_err(|_|"opus_decoder_unavailable".to_owned())?.map_err(|e|health.lock().unwrap().clone().unwrap_or(e))?;
+                                ayshamusic::windows_play_decoded_source(Box::new(source),health,generation.clone(),seq).await?;
+                            }
+                            downloader::Input::Mp4(reader,health) => {
+                                let bytes=tokio::task::spawn_blocking(move || {use std::io::Read;let mut reader=reader;let mut bytes=Vec::new();reader.read_to_end(&mut bytes).map_err(|_|health.lock().unwrap().clone().unwrap_or("ytdlp_fetch_failed".into()))?;Ok::<_,String>(bytes)}).await.map_err(|_|"ytdlp_fetch_failed".to_owned())??;
+                                ayshamusic::windows_play_audio_bytes(bytes,generation.clone(),seq).await?;
+                            }
+                        }
                         return Ok(json!({"status":"playing"}));
                     }
                     if kind=="local-scan" || kind=="local-restore" || kind=="local-forget" {
@@ -203,7 +210,7 @@ impl Aysha {
         let Some(id)=track["id"].as_str() else{return};
         self.pending_title=track["title"].as_str().unwrap_or("Online song").chars().take(200).collect();
         self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"python_path":self.python_path.as_ref().and_then(|p|p.to_str()),"audio_choice":match self.audio_choice {downloader::AudioChoice::Auto=>"auto",downloader::AudioChoice::Opus=>"opus",downloader::AudioChoice::Aac=>"aac"}})));
-        self.starting=true;self.status="Preparing audio with yt-dlp… This uses data and may take time.".into();
+        self.starting=true;self.status="Connecting to the audio source… Opus can start while downloading; AAC may need the full file.".into();
     }
 }
 impl eframe::App for Aysha {

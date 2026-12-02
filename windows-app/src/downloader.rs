@@ -1,7 +1,7 @@
 //! Explicitly requested, packaged yt-dlp subprocess. No config, cookies,
 //! plugins, remote components, retries, or client rotation. A pinned local
 //! Deno runtime is used by yt-dlp's bundled JavaScript component.
-use std::{path::PathBuf, process::Stdio, sync::{Arc,atomic::{AtomicU64,Ordering}}, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::{Arc,atomic::{AtomicU64,AtomicBool,Ordering}}, time::Duration};
 use tokio::io::AsyncReadExt;
 
 const MAX_BYTES:usize=64*1024*1024;
@@ -89,7 +89,8 @@ fn bundled_executable(name:&str,error:&'static str)->Result<PathBuf,&'static str
     if !path.is_file(){return Err(error);} Ok(path)
 }
 
-pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>,choice:AudioChoice)->Result<Vec<u8>,String> {
+pub enum Input { Webm(crate::progressive_buffer::ProgressiveReader,Arc<std::sync::Mutex<Option<String>>>), Mp4(crate::progressive_buffer::ProgressiveReader,Arc<std::sync::Mutex<Option<String>>>) }
+pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>,choice:AudioChoice,provider_blocked:Arc<AtomicBool>)->Result<Input,String> {
     if !valid_id(id){return Err("invalid_video_id".into());}
     let exe=match python.as_ref() {Some(path) if path.is_file()=>path.clone(), Some(_)=>return Err("ytdlp_python_missing".into()),None=>bundled_executable("yt-dlp.exe","ytdlp_missing").map_err(str::to_owned)?};
     let runtime=bundled_executable("deno.exe","ytdlp_js_runtime_missing").map_err(str::to_owned)?;
@@ -109,27 +110,51 @@ pub async fn fetch(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<
         while let Ok(n)=stderr.read(&mut buf).await {if n==0{break;}collector.feed(&buf[..n]);}
         collector.finish()
     });
-    let result=tokio::time::timeout(Duration::from_secs(180),async {
-        let mut bytes=Vec::new();let mut buf=[0u8;32*1024];
-        loop {
-            if generation.load(Ordering::SeqCst)!=expected{return Err("play_cancelled".to_owned());}
-            let n=tokio::select! {
-                r=stdout.read(&mut buf)=>r.map_err(|_|"ytdlp_read_failed".to_string())?,
-                _=tokio::time::sleep(Duration::from_millis(200))=>continue,
-            };
-            if n==0 {break;}
-            if bytes.len()+n>MAX_BYTES{return Err("ytdlp_size_limit".into());}
-            bytes.extend_from_slice(&buf[..n]);
+    let (producer,reader)=crate::progressive_buffer::buffer(MAX_BYTES);
+    let health=producer.health();
+    let (ready_tx,ready_rx)=tokio::sync::oneshot::channel::<Result<bool,String>>();
+    tokio::spawn(async move {
+        let mut ready=Some(ready_tx);let mut header=Vec::new();
+        let result=tokio::time::timeout(Duration::from_secs(180),async {
+            let mut buf=[0u8;32*1024];
+            loop {
+                if generation.load(Ordering::SeqCst)!=expected {return Err("play_cancelled".to_owned());}
+                let n=tokio::select! {
+                    r=stdout.read(&mut buf)=>r.map_err(|_|"ytdlp_read_failed".to_owned())?,
+                    _=tokio::time::sleep(Duration::from_millis(200))=>continue,
+                };
+                if n==0 {break;}
+                if ready.is_some() {
+                    header.extend_from_slice(&buf[..n]);
+                    if header.len()<12 {continue;}
+                    let webm=header[..4]==[0x1a,0x45,0xdf,0xa3];
+                    let mp4=&header[4..8]==b"ftyp";
+                    if !webm && !mp4 {return Err("downloaded_audio_invalid".into());}
+                    producer.push(&header).map_err(|_|"ytdlp_size_limit".to_owned())?;
+                    if let Some(tx)=ready.take() {if tx.send(Ok(webm)).is_err(){return Err("play_cancelled".into());}}
+                    header.clear();
+                } else {producer.push(&buf[..n]).map_err(|_|"stream_closed".to_owned())?;}
+            }
+            let status=child.wait().await.map_err(|_|"ytdlp_fetch_failed".to_owned())?;
+            let diagnostics=err_task.await.unwrap_or_default();
+            if diagnostics.contains("ytdlp_sign_in_or_bot_challenge") {provider_blocked.store(true,Ordering::SeqCst);}
+            if !status.success(){return Err(diagnostics);}
+            if ready.is_some(){return Err("downloaded_audio_invalid".into());}
+            Ok(())
+        }).await.unwrap_or_else(|_|Err("ytdlp_timeout".into()));
+        match result {
+            Ok(())=>producer.finish(None),
+            Err(error)=>{
+                if let Some(tx)=ready.take(){let _=tx.send(Err(error.clone()));}
+                // Reports from the player must contain fixed categories only.
+                let category=if error.contains("ytdlp_sign_in_or_bot_challenge") {"ytdlp_sign_in_or_bot_challenge"} else if error=="play_cancelled" {"play_cancelled"} else if error=="ytdlp_timeout" {"ytdlp_timeout"} else if error=="ytdlp_size_limit" {"ytdlp_size_limit"} else {"ytdlp_fetch_failed"};
+                producer.finish(Some(category));
+            }
         }
-        let status=child.wait().await.map_err(|_|"ytdlp_fetch_failed".to_string())?;
-        let err=err_task.await.unwrap_or_default();
-        if !status.success(){return Err(if err.is_empty(){"ytdlp_fetch_failed".into()}else{err});}
-        let mp4=bytes.len()>=12 && &bytes[4..8]==b"ftyp";
-        let webm=bytes.len()>=4 && bytes[..4]==[0x1a,0x45,0xdf,0xa3];
-        if !mp4 && !webm {return Err("downloaded_audio_invalid".into());}
-        Ok(bytes)
-    }).await;
-    match result {Ok(value)=>value,Err(_)=>Err("ytdlp_timeout".into())}
+    });
+    match ready_rx.await.map_err(|_|"ytdlp_fetch_failed".to_owned())?? {
+        true=>Ok(Input::Webm(reader,health)),false=>Ok(Input::Mp4(reader,health)),
+    }
 }
 #[cfg(test)] mod tests {
     use super::*;
