@@ -1364,3 +1364,28 @@ test('native buffering after resume keeps Pause available', async () => {
   await h.context.togglePlay();
   assert.equal(h.calls.at(-1).url,'/api/pause');
 });
+
+
+test('Android library renders indexed Telegram songs and clears stale rows when signed out', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true;state.nativePlayback=true',h.context);
+  let data={authorized:true,items:[{id:'abcdefghijk',title:'Saved song',artist:'Artist'}]};
+  h.context.fetch=async (url,opts)=>{h.calls.push({url,opts});return {ok:true,json:async()=>data};};
+  vm.runInContext('renderGrid=(items,id)=>{globalThis.renderedSaved=items}',h.context);
+  await h.context.loadTelegramSaved();
+  assert.equal(h.calls.at(-1).url,'/api/tg/saved');
+  assert.equal(h.context.renderedSaved[0].id,'abcdefghijk');
+  assert.equal(h.element('telegram-saved-count').textContent,'1');
+  assert.match(h.element('telegram-saved-status').textContent,/not a full Telegram history/);
+  data={authorized:false,items:[]};await h.context.loadTelegramSaved();
+  assert.equal(h.element('telegram-saved-count').textContent,'0');
+  assert.equal(h.element('telegram-saved-songs').innerHTML,'');
+  assert.match(h.element('telegram-saved-status').textContent,/Connect your Telegram/);
+});
+
+test('saved songs list error does not claim an empty account', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true',h.context);
+  h.context.fetch=async()=>{throw new Error('unavailable')};
+  await h.context.loadTelegramSaved();
+  assert.equal(h.element('telegram-saved-count').textContent,'—');
+  assert.match(h.element('telegram-saved-status').textContent,/Could not load/);
+});

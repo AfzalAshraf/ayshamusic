@@ -7,3 +7,13 @@ A successfully published file is in `Music/Aysha Music` and remains after app un
 Settings shows queued, downloading, saved and failed items, approximate byte progress and an explicit Retry button. Work runs while the app process is alive; it is not guaranteed to continue after Android stops the process. Download failure, permission denial, source refusal and insufficient space do not stop playback or delete Telegram messages. Temporary incomplete files are removed; public completed files are not automatically removed.
 
 Offline Rust and emulator fixture tests do not prove live provider downloads, actual Android 8/9 permission behavior, public-file visibility on every phone or full-song playback. Do not request or rotate access to a challenged video without authorization. An installed APK update also requires matching signing keys.
+
+### Android Library: Telegram saves (2.7.0)
+The Library keeps Downloaded Songs (MediaStore/public Aysha Music folder),
+Liked Songs (favorites), and Telegram Saved Songs separate. Telegram's list
+shows up to 200 confirmed messages indexed on this device with local display
+metadata; it does not scan or reconstruct the user's complete Saved Messages.
+Signing out clears the visible list; account disconnect clears the local index,
+not Telegram messages. An unavailable index is shown as an error, not an empty
+account. Playback follows the existing local-first, Telegram, online fallback
+path. This UI does not enqueue bulk downloads or delete any saved files.

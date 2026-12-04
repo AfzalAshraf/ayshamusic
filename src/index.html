@@ -248,6 +248,13 @@ button{border:0}svg.app-icon{width:22px;height:22px;fill:none;stroke:currentColo
     </div>
     <div class="tab-page" id="tab-library">
       <section id="downloaded-section" hidden><div class="section-title">Downloaded Songs</div><p class="section-subtitle" id="downloaded-status" role="status">Checking your music folder…</p><button class="chip" id="music-permission" onclick="nativeAppAction('music-permission')" hidden>Allow music access</button> <button class="chip" onclick="loadDownloadedSongs()">Refresh</button> <button class="chip" onclick="nativeAppAction('storage-settings')">App permissions</button><div class="grid-cards" id="downloaded-songs"></div></section>
+      <section id="telegram-saved-section" hidden aria-labelledby="telegram-saved-heading">
+        <h2 class="section-title" id="telegram-saved-heading">Telegram Saved Songs <span class="liked-count" id="telegram-saved-count">0</span></h2>
+        <p class="section-subtitle" id="telegram-saved-status" role="status">Checking saved songs…</p>
+        <button class="chip" onclick="loadTelegramSaved()">Refresh saved songs</button>
+        <button class="chip" onclick="switchTab('settings'); openTelegramAccount()">Manage Telegram</button>
+        <div class="grid-cards" id="telegram-saved-songs"></div>
+      </section>
       <div class="section-title">Liked Songs <span class="liked-count" id="liked-count">0</span></div>
       <div class="grid-cards" id="full-history"></div>
       <div class="section-title">Queue <span id="queue-count">0</span> <button class="chip" onclick="queueClear()" style="float:right">Clear</button> <span style="color:var(--sub);font-size:11px">auto-plays next</span></div>
@@ -830,6 +837,8 @@ function renderNativeAppSettings(value) {
   document.getElementById('local-downloads-card').hidden=false;
   document.getElementById('storage-settings').hidden=!(value.legacyStorage || value.musicPermissionMissing);
   document.getElementById('downloaded-section').hidden=false;
+  document.getElementById('telegram-saved-section').hidden=false;
+  if(currentTab==='library') {loadDownloadedSongs();loadTelegramSaved();}
   refreshLocalDownloads();
 }
 
@@ -1593,8 +1602,26 @@ async function loadDownloadedSongs() {
     status.textContent=result.error || (result.permission_required ? 'Some songs may be hidden. Allow music access to find songs saved by an earlier install, then tap Refresh.' : (items.length ? 'Saved in Music / Aysha Music. These play without internet.' : 'No saved songs found in Music / Aysha Music.'));
   } catch (_) {status.textContent='Could not read the music folder. Check app permissions and tap Refresh.';}
 }
+async function loadTelegramSaved() {
+  if (!nativeAppSettingsReady) return;
+  const status=document.getElementById('telegram-saved-status');
+  const count=document.getElementById('telegram-saved-count');
+  const list=document.getElementById('telegram-saved-songs');
+  try {
+    const result=await api('GET','/api/tg/saved');
+    const items=Array.isArray(result.items)?result.items:[];
+    count.textContent=String(items.length);
+    if (!result.authorized) {list.innerHTML='';status.textContent='Connect your Telegram account in Settings to see songs indexed on this device.';return;}
+    if (!items.length) {list.innerHTML='';status.textContent='No saved songs indexed on this device yet. This list does not scan all your Telegram messages.';return;}
+    renderGrid(items,'telegram-saved-songs',true);
+    status.textContent='Up to 200 confirmed saves indexed on this device; not a full Telegram history. Playing uses your local copy first, then Telegram or online fallback.';
+  } catch (_) {
+    count.textContent='—';list.innerHTML='';status.textContent='Could not load saved songs. Check your Telegram connection and refresh.';
+  }
+}
 async function loadLiked() {
   loadDownloadedSongs();
+  loadTelegramSaved();
   renderSongRatings();
   await refreshFavorites();
   renderGrid(state.liked, 'full-history', true);

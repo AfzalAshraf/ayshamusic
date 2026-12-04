@@ -220,6 +220,7 @@ fn router_with_phone(state: SharedCache, phone: android_catalog::Phone) -> Route
         .route("/api/tg/send_code", post(tg_send_code))
         .route("/api/tg/verify_code", post(tg_verify_code))
         .route("/api/tg/status", get(tg_status))
+        .route("/api/tg/saved", get(tg_saved))
         .route("/api/tg/cancel", post(tg_cancel))
         .route("/api/seek", post(seek))
         .route("/api/tg/configure", post(tg_configure))
@@ -439,6 +440,16 @@ async fn seek(Json(body):Json<SeekBody>)->(StatusCode,Json<Value>) {
             Err(reason)=>api_error(StatusCode::BAD_REQUEST,"seek_unavailable",reason),
         },
         None=>api_error(StatusCode::NOT_IMPLEMENTED,"seek_unavailable","Seeking is available in Android and browser playback".into()),
+    }
+}
+
+/// Local index of confirmed Telegram saves; does not search Telegram or expose message IDs.
+async fn tg_saved(State(state): State<SharedCache>) -> (StatusCode, Json<Value>) {
+    let Some(manager)=state.as_ref() else {return api_error(StatusCode::SERVICE_UNAVAILABLE,"saved_unavailable","Saved songs unavailable".into());};
+    if !manager.telegram().status().await.authorized {return (StatusCode::OK,Json(json!({"authorized":false,"items":[]})));}
+    match manager.saved_items() {
+        Ok(items)=>(StatusCode::OK,Json(json!({"authorized":true,"items":items}))),
+        Err(_)=>api_error(StatusCode::SERVICE_UNAVAILABLE,"saved_unavailable","Saved songs unavailable".into()),
     }
 }
 
