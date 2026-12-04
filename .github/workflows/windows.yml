@@ -87,6 +87,12 @@ jobs:
           if ($runtimeStatus -ne 0 -or $debugOutput -notmatch 'JS runtimes:.*deno') { throw "Offline yt-dlp runtime recognition test failed: $debugOutput" }
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md" -OutFile "windows-app/target/release/DENO-LICENSE.txt"
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.10.26/LICENSE" -OutFile "windows-app/target/release/YT-DLP-LICENSE.txt"
+      - name: Report packaged executable sizes
+        shell: pwsh
+        run: |
+          Get-Item windows-app/target/release/aysha-windows.exe, windows-app/target/release/yt-dlp.exe, windows-app/target/release/deno.exe | ForEach-Object {
+            Write-Output ("{0}: {1:N2} MiB ({2} bytes)" -f $_.Name, ($_.Length / 1MB), $_.Length)
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: aysha-windows-rust-candidate
