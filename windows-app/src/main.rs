@@ -147,6 +147,7 @@ fn adjacent_index(index:Option<usize>, len:usize, forward:bool)->Option<usize> {
 enum Page { Home, Explore, Search, Library, Settings }
 const ROSE:Color32=Color32::from_rgb(248,105,130);
 const MUTED:Color32=Color32::from_rgb(169,158,169);
+fn player_can_pause(state:&str)->bool {matches!(state,"playing"|"buffering")}
 fn clock(seconds:f64)->String {
     let seconds=if seconds.is_finite() && seconds>=0.0 {seconds as u64}else{0};
     format!("{}:{:02}",seconds/60,seconds%60)
@@ -282,12 +283,12 @@ impl eframe::App for Aysha {
                 let next=adjacent_index(self.queue_index,self.queue.len(),true);
                 let prev_enabled=!self.starting && prev.is_some();
                 if icon_button(ui,PlayerIcon::Previous,prev_enabled,"Previous in current list").clicked() && prev_enabled {self.queue_play(prev.unwrap());}
-                let (icon,label,route)=if state=="playing" {(PlayerIcon::Pause,"Pause","/api/pause")}else{(PlayerIcon::Play,"Resume","/api/resume")};
-                let can_toggle=!self.starting && (state=="playing" || state=="paused");
+                let (icon,label,route)=if player_can_pause(&state) {(PlayerIcon::Pause,"Pause","/api/pause")}else{(PlayerIcon::Play,"Resume","/api/resume")};
+                let can_toggle=!self.starting && (player_can_pause(&state) || state=="paused");
                 if icon_button(ui,icon,can_toggle,label).clicked() && can_toggle {self.send("control",Method::POST,route.into(),Some(json!({})));}
                 let next_enabled=!self.starting && next.is_some();
                 if icon_button(ui,PlayerIcon::Next,next_enabled,"Next in current list").clicked() && next_enabled {self.queue_play(next.unwrap());}
-                let can_stop=self.starting || state=="playing" || state=="paused";
+                let can_stop=self.starting || player_can_pause(&state) || state=="paused";
                 if icon_button(ui,PlayerIcon::Stop,can_stop,"Stop").clicked() && can_stop {
                     self.starting=false;self.now_playing.clear();self.status="Stopped.".into();self.send("control",Method::POST,"/api/stop".into(),Some(json!({})));
                 }
@@ -473,6 +474,11 @@ mod tests {
         assert!(EXPLORE_CATEGORIES.iter().any(|(_,q)|*q=="English love songs"));
         assert_eq!(category_search("Malayalam"),"Malayalam songs");
         assert_eq!(category_search("English love songs"),"English love songs songs");
+    }
+    #[test]
+    fn buffering_playback_can_be_paused_and_stopped() {
+        assert!(player_can_pause("buffering"));assert!(player_can_pause("playing"));
+        assert!(!player_can_pause("paused"));assert!(!player_can_pause("ended"));
     }
     #[test]
     fn queue_navigation_stops_at_list_edges() {

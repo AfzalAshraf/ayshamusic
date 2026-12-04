@@ -1349,3 +1349,18 @@ test('confirmed native share omits untrusted placeholder metadata and uses the a
   const body=JSON.parse(h.calls.find(c=>c.url==='/api/play').opts.body);
   assert.deepEqual(body,{video_id:'abcdefghijk'});assert.equal(vm.runInContext('state.current_track.title',h.context),'Actual provider title');
 });
+
+
+test('native buffering after resume keeps Pause available', async () => {
+  const h=harness();
+  vm.runInContext('state.nativePlayback=true;state.current_track={id:"abcdefghijk"};state.playMode="native";state.is_playing=false;state.stopped=false',h.context);
+  h.context.fetch=async (url,opts)=>{
+    h.calls.push({url,opts});
+    const data=url==='/api/status'?{native_playback:true}:url==='/api/player'?{state:'buffering',video_id:'abcdefghijk',position_secs:0}: {status:'paused'};
+    return {ok:true,json:async()=>data};
+  };
+  await h.context.pollStatus();
+  assert.equal(vm.runInContext('state.is_playing',h.context),true);
+  await h.context.togglePlay();
+  assert.equal(h.calls.at(-1).url,'/api/pause');
+});

@@ -1,6 +1,6 @@
 [package]
 name = "aysha-windows"
-version = "0.16.3"
+version = "0.17.0"
 edition = "2021"
 publish = false
 

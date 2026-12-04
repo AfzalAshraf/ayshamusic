@@ -2056,6 +2056,10 @@ async function pollStatus() {
       }
       state.nativeError = '';
       if (player.state === 'buffering') {
+        // Buffering represents an active play request, not a paused player.
+        // Keep Pause available even after a resume immediately enters buffering.
+        state.stopped = false;
+        if (!state.is_playing) setPlayingState(true);
         document.getElementById('time-display').textContent = 'Buffering audio on this phone…';
         syncNowPlaying(); return;
       }

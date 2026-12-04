@@ -22,3 +22,9 @@ Aim: move suitable first-party app logic and preferences into Rust in small, tes
 8. Reduce the Android bridge only where feasible; Android lifecycle, intents, launcher aliases, notification/MediaSession integration and approved Media3 output may legitimately remain Kotlin/Java.
 
 For every milestone record the source revision, offline tests, Android build, artifact, physical/device gaps, installation/signing constraints and recovery strategy. Never delete sessions or application data to force installation. The user asked for no automatic updater; do not reintroduce one.
+
+## Cross-platform playback reliability milestone (Android 2.6.0 / Windows 0.17.0)
+
+Scope: preserve Rust acquisition, Android Media3 output and Windows native Rust UI, including the working single VisionOS extractor profile (a source profile, not an Apple app). The first increment fixes Pause/Stop availability during buffering on Windows, and makes Android's native UI treat active buffering as a play request so Pause remains available after a resume. Offline unit/UI tests and CI emulator tests do not certify physical playback. No Android extractor/client changes, Windows source rotation, retries, prefetch, or auto-updater are added.
+
+Further gates: measure time to first audible audio on representative devices and connections; improve startup only after identifying extraction vs buffering cost, test cancellation during stalls, ensure errors do not masquerade as normal completion, implement real Windows seek separately, and validate Android local/online/background behavior without discarding sessions or data. No measured speed improvement is claimed for this first increment.
