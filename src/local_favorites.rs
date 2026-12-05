@@ -9,8 +9,21 @@ impl LocalFavorites {
     pub fn open(path: &Path)->rusqlite::Result<Self> {Self::from_connection(Connection::open(path)?)}
     #[cfg(test)] pub fn test_memory()->Self {Self::from_connection(Connection::open_in_memory().unwrap()).unwrap()}
     fn from_connection(db:Connection)->rusqlite::Result<Self> {
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS favorites (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, favorite INTEGER NOT NULL, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, total INTEGER, error TEXT); UPDATE favorites SET status='queued', bytes=0, total=NULL WHERE favorite=1 AND status='downloading';")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS skip_delete_counts (id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_session TEXT NOT NULL); CREATE TABLE IF NOT EXISTS favorites (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, favorite INTEGER NOT NULL, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, total INTEGER, error TEXT); UPDATE favorites SET status='queued', bytes=0, total=NULL WHERE favorite=1 AND status='downloading';")?;
         Ok(Self{db:Mutex::new(db)})
+    }
+    /// Record one validated manual skip for a local playback session. This is
+    /// an offline foundation only; no deletion or playback event is wired yet.
+    /// Callers must prove the local source and that no seeking occurred.
+    #[cfg(test)]
+    fn record_local_skip(&self,id:&str,session:&str,position:f64,manual:bool,local:bool,seeked:bool)->rusqlite::Result<Option<u32>> {
+        if !crate::youtube::valid_video_id(id) || session.is_empty() || session.len()>128 || !position.is_finite() || !(5.0..=10.0).contains(&position) || !manual || !local || seeked {return Ok(None);}
+        let db=self.db.lock().unwrap();
+        let existing:Option<(u32,String)>=db.query_row("SELECT count,last_session FROM skip_delete_counts WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        if existing.as_ref().is_some_and(|(_,last)|last==session) {return Ok(existing.map(|(count,_)|count));}
+        let count=existing.map_or(1,|(n,_)|n.saturating_add(1).min(4));
+        db.execute("INSERT INTO skip_delete_counts(id,count,last_session) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET count=excluded.count,last_session=excluded.last_session",params![id,count,session])?;
+        Ok(Some(count))
     }
     pub fn liked(&self)->rusqlite::Result<Vec<Track>> {
         let db=self.db.lock().unwrap();let mut stmt=db.prepare("SELECT id,title,artist FROM favorites WHERE favorite=1 ORDER BY rowid LIMIT 200")?;
@@ -51,6 +64,19 @@ impl LocalFavorites {
         {let db=LocalFavorites::open(&path).unwrap();db.like(&track()).unwrap();assert_eq!(db.next().unwrap().unwrap().id,"abcdefghijk");assert!(db.active("abcdefghijk"));}
         {let db=LocalFavorites::open(&path).unwrap();assert_eq!(db.liked().unwrap().len(),1);assert!(db.next().unwrap().is_some());db.finish("abcdefghijk",true);db.unlike("abcdefghijk").unwrap();assert_eq!(db.liked().unwrap().len(),0);db.like(&track()).unwrap();assert!(db.next().unwrap().is_none());assert_eq!(db.status().unwrap()["items"][0]["status"],"saved");}
         let _=std::fs::remove_file(path);
+    }
+    #[test] fn skip_count_requires_verified_local_manual_play_and_deduplicates_session() {
+        let db=LocalFavorites::test_memory();let id="abcdefghijk";
+        for (pos,manual,local,seeked) in [(4.9,true,true,false),(10.1,true,true,false),(7.0,false,true,false),(7.0,true,false,false),(7.0,true,true,true),(f64::NAN,true,true,false)] {
+            assert_eq!(db.record_local_skip(id,"first",pos,manual,local,seeked).unwrap(),None);
+        }
+        assert_eq!(db.record_local_skip(id,"one",5.0,true,true,false).unwrap(),Some(1));
+        assert_eq!(db.record_local_skip(id,"one",7.0,true,true,false).unwrap(),Some(1));
+        assert_eq!(db.record_local_skip(id,"two",10.0,true,true,false).unwrap(),Some(2));
+        assert_eq!(db.record_local_skip("lmnopqrstuv","a",7.0,true,true,false).unwrap(),Some(1));
+        assert_eq!(db.record_local_skip(id,"three",7.0,true,true,false).unwrap(),Some(3));
+        assert_eq!(db.record_local_skip(id,"four",7.0,true,true,false).unwrap(),Some(4));
+        assert_eq!(db.record_local_skip(id,"five",7.0,true,true,false).unwrap(),Some(4));
     }
     #[test] fn cancelled_transfer_cannot_be_requeued_without_a_new_like() {
         let db=LocalFavorites::from_connection(Connection::open_in_memory().unwrap()).unwrap();db.like(&track()).unwrap();db.next().unwrap();db.unlike("abcdefghijk").unwrap();assert!(!db.active("abcdefghijk"));db.finish("abcdefghijk",false);assert!(db.next().unwrap().is_none());

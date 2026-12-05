@@ -17,3 +17,16 @@ Signing out clears the visible list; account disconnect clears the local index,
 not Telegram messages. An unavailable index is shown as an error, not an empty
 account. Playback follows the existing local-first, Telegram, online fallback
 path. This UI does not enqueue bulk downloads or delete any saved files.
+
+### Proposed skip-based deletion (not enabled)
+The user requested deleting a local Music/Aysha Music file after four manual
+skips of that same downloaded song between 5 and 10 seconds, with no extra
+confirmation; likes and Telegram Saved Messages remain intact. A test-only Rust
+counter foundation exists, but the deletion feature is **not connected or
+active**. Release gates: positively identify the actual local playback source,
+distinct playback sessions and manual (not automatic) skips; exclude seeks,
+failed starts and duplicate events; scope the deletion to the exact validated
+Aysha file; honor Android scoped-storage permission/ownership failures without
+claiming deletion succeeded; preserve favorites and Telegram; prevent automatic
+favorite re-download and handle concurrent download/replacement safely. Test on
+emulator with disposable owned and non-owned files before offering a build.
