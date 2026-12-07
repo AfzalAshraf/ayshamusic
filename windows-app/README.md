@@ -79,3 +79,8 @@ Windows 0.16.2: the progressive compressed-byte buffer releases consumed bytes a
 Windows 0.16.3: the desktop Cargo root now uses size-oriented release optimization and thin LTO; the CI build reports individual executable sizes. This is not a complete Rust migration: bundled yt-dlp (with Python) and Deno remain necessary for the current working online source. The WebM/Opus decoder also uses libopus, a C library, and OS libraries remain. Binary size, runtime RAM and startup latency are distinct; no speed or memory improvement is assumed from smaller builds.
 
 Windows 0.17.0: Pause and Stop are available when a playing stream is buffering, rather than disabling the controls during a temporary stall. This is a playback-control reliability change, not a measured startup-speed improvement.
+
+Windows 0.18.0 adds window-focused keyboard shortcuts: Ctrl+P toggles
+play/pause, Ctrl+S stops, Ctrl+B selects the previous list item and Ctrl+F the
+next. They are not global media keys and do not operate while typing into a text
+field. The current list boundaries and provider challenge stop remain in force.

@@ -1591,24 +1591,30 @@ async function loadHome() {
   if (failed) throw failed.reason;
 }
 
+let downloadedLoadGeneration=0;
 async function loadDownloadedSongs() {
   if (!nativeAppSettingsReady) return;
+  const generation=++downloadedLoadGeneration;
   const status=document.getElementById('downloaded-status');
   try {
     const result=await api('GET','/api/local_music');
+    if (generation!==downloadedLoadGeneration) return;
     const items=Array.isArray(result.items)?result.items:[];
     renderGrid(items,'downloaded-songs',true);
     document.getElementById('music-permission').hidden=!result.permission_required;
     status.textContent=result.error || (result.permission_required ? 'Some songs may be hidden. Allow music access to find songs saved by an earlier install, then tap Refresh.' : (items.length ? 'Saved in Music / Aysha Music. These play without internet.' : 'No saved songs found in Music / Aysha Music.'));
-  } catch (_) {status.textContent='Could not read the music folder. Check app permissions and tap Refresh.';}
+  } catch (_) {if (generation===downloadedLoadGeneration) {document.getElementById('downloaded-songs').innerHTML='';status.textContent='Could not read the music folder. Check app permissions and tap Refresh.';}}
 }
+let telegramSavedGeneration=0;
 async function loadTelegramSaved() {
   if (!nativeAppSettingsReady) return;
+  const generation=++telegramSavedGeneration;
   const status=document.getElementById('telegram-saved-status');
   const count=document.getElementById('telegram-saved-count');
   const list=document.getElementById('telegram-saved-songs');
   try {
     const result=await api('GET','/api/tg/saved');
+    if (generation!==telegramSavedGeneration) return;
     const items=Array.isArray(result.items)?result.items:[];
     count.textContent=String(items.length);
     if (!result.authorized) {list.innerHTML='';status.textContent='Connect your Telegram account in Settings to see songs indexed on this device.';return;}
@@ -1616,6 +1622,7 @@ async function loadTelegramSaved() {
     renderGrid(items,'telegram-saved-songs',true);
     status.textContent='Up to 200 confirmed saves indexed on this device; not a full Telegram history. Playing uses your local copy first, then Telegram or online fallback.';
   } catch (_) {
+    if (generation!==telegramSavedGeneration) return;
     count.textContent='—';list.innerHTML='';status.textContent='Could not load saved songs. Check your Telegram connection and refresh.';
   }
 }

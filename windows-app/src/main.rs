@@ -257,6 +257,30 @@ impl eframe::App for Aysha {
                 Err(error)=>{if msg.kind=="play" && (online_challenge(&error)) {self.provider_blocked=true;}if matches!(msg.kind,"local-scan"|"local-restore"|"local-forget"){self.scanning=false;self.local_notice=playback_error(&error);}if msg.kind=="search"{self.searching=false;}if msg.kind=="play" || msg.kind=="local-play"{self.starting=false;self.now_playing.clear();}self.record_error(msg.kind,&error,msg.http_status);self.status=playback_error(&error);},
             }
         }
+        // Window-focused shortcuts only; never steal keystrokes from text fields.
+        if !ctx.wants_keyboard_input() {
+            let action=ctx.input_mut(|input| {
+                let modifiers=egui::Modifiers::CTRL;
+                if input.consume_key(modifiers,egui::Key::P) {Some("toggle")}
+                else if input.consume_key(modifiers,egui::Key::S) {Some("stop")}
+                else if input.consume_key(modifiers,egui::Key::B) {Some("previous")}
+                else if input.consume_key(modifiers,egui::Key::F) {Some("next")}
+                else {None}
+            });
+            let player_state=self.player["state"].as_str().unwrap_or("idle");
+            match action {
+                Some("toggle") if !self.starting && (player_can_pause(player_state) || player_state=="paused") => {
+                    let route=if player_can_pause(player_state) {"/api/pause"} else {"/api/resume"};
+                    self.send("control",Method::POST,route.into(),Some(json!({})));
+                }
+                Some("stop") if self.starting || player_can_pause(player_state) || player_state=="paused" => {
+                    self.starting=false;self.now_playing.clear();self.status="Stopped.".into();self.send("control",Method::POST,"/api/stop".into(),Some(json!({})));
+                }
+                Some("previous") if !self.starting => {if let Some(index)=adjacent_index(self.queue_index,self.queue.len(),false){self.queue_play(index);}}
+                Some("next") if !self.starting => {if let Some(index)=adjacent_index(self.queue_index,self.queue.len(),true){self.queue_play(index);}}
+                _=>{}
+            }
+        }
         let wide=ctx.screen_rect().width()>=700.0;
         egui::TopBottomPanel::top("topbar").frame(egui::Frame::NONE.fill(Color32::from_rgb(24,19,25)).inner_margin(egui::Margin::symmetric(24,16))).show(ctx,|ui| {
             ui.horizontal(|ui| {
@@ -404,6 +428,9 @@ impl eframe::App for Aysha {
                     Page::Settings=>{
                         ui.label(RichText::new("YOUR APP").size(11.0).color(ROSE).strong());
                         ui.label(RichText::new("Settings").size(30.0).strong());ui.add_space(8.0);
+                        ui.label(RichText::new("Keyboard shortcuts").size(16.0).strong());
+                        ui.label(RichText::new("Ctrl+P: play/pause · Ctrl+S: stop · Ctrl+B: previous · Ctrl+F: next. Shortcuts work when Aysha is focused, outside text fields.").color(MUTED));
+                        ui.add_space(12.0);
                         ui.label(RichText::new("Online downloader").size(20.0).strong());
                         ui.label(RichText::new(if self.python_path.is_some(){"Selected: your Python and its installed yt-dlp module (this session only)."}else{"Selected: packaged yt-dlp (default)."}).color(MUTED));
                         ui.label(RichText::new("Both use the same web source; choosing Python may not fix missing audio. Only select a Python installation you trust.").color(MUTED));

@@ -1389,3 +1389,29 @@ test('saved songs list error does not claim an empty account', async () => {
   assert.equal(h.element('telegram-saved-count').textContent,'—');
   assert.match(h.element('telegram-saved-status').textContent,/Could not load/);
 });
+
+
+test('newest Telegram library refresh wins over stale responses', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true',h.context);
+  let finish;let calls=0;h.context.fetch=async()=>{
+    if (++calls===1) return new Promise(resolve=>{finish=resolve});
+    return {ok:true,json:async()=>({authorized:false,items:[]})};
+  };
+  vm.runInContext('renderGrid=(items)=>{globalThis.renderedSaved=items}',h.context);
+  const older=h.context.loadTelegramSaved();await h.context.loadTelegramSaved();
+  finish({ok:true,json:async()=>({authorized:true,items:[{id:'abcdefghijk',title:'stale',artist:''}]})});await older;
+  assert.equal(h.element('telegram-saved-count').textContent,'0');
+  assert.match(h.element('telegram-saved-status').textContent,/Connect your Telegram/);
+  assert.equal(h.context.renderedSaved,undefined);
+});
+
+test('newest downloaded song refresh wins over a stale failure', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true',h.context);
+  let reject;let calls=0;h.context.fetch=async()=>{
+    if (++calls===1) return new Promise((resolve,fail)=>{reject=fail});
+    return {ok:true,json:async()=>({items:[],permission_required:false})};
+  };
+  vm.runInContext('renderGrid=()=>{}',h.context);
+  const older=h.context.loadDownloadedSongs();await h.context.loadDownloadedSongs();reject(new Error('old failure'));await older;
+  assert.match(h.element('downloaded-status').textContent,/No saved songs found/);
+});

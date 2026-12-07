@@ -28,3 +28,14 @@ For every milestone record the source revision, offline tests, Android build, ar
 Scope: preserve Rust acquisition, Android Media3 output and Windows native Rust UI, including the working single VisionOS extractor profile (a source profile, not an Apple app). The first increment fixes Pause/Stop availability during buffering on Windows, and makes Android's native UI treat active buffering as a play request so Pause remains available after a resume. Offline unit/UI tests and CI emulator tests do not certify physical playback. No Android extractor/client changes, Windows source rotation, retries, prefetch, or auto-updater are added.
 
 Further gates: measure time to first audible audio on representative devices and connections; improve startup only after identifying extraction vs buffering cost, test cancellation during stalls, ensure errors do not masquerade as normal completion, implement real Windows seek separately, and validate Android local/online/background behavior without discarding sessions or data. No measured speed improvement is claimed for this first increment.
+
+## Library and keyboard usability (Android 2.8.0 / Windows 0.18.0)
+
+Android ignores outdated downloaded/Telegram library refresh responses, so a
+slow earlier request cannot replace a newer result or sign-out state. A failed
+local folder refresh clears stale cards instead of silently showing old files.
+Windows adds focus-scoped Ctrl+P/S/B/F transport shortcuts, disabled while
+editing text; these are not system-wide media keys. Neither change modifies
+providers or the Android/Windows audio engine, enables skip-based deletion, or
+claims improved playback speed. Latest Media3 dependencies need their own
+compatibility and device validation; they were not silently upgraded.
