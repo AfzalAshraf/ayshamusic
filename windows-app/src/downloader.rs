@@ -26,7 +26,13 @@ fn valid_id(id:&str)->bool{id.len()==11 && id.bytes().all(|c|c.is_ascii_alphanum
 fn classify(stderr:&str)->String {
     let text=stderr.to_ascii_lowercase();
     let mut codes=Vec::new();
-    if ["sign in", "sign-in", "not a bot", "captcha", "login required"].iter().any(|s|text.contains(s)) {
+    // Generic debug configuration can mention sign-in without asking the user
+    // to sign in. Keep explicit bot/captcha/login clues and warning/error lines
+    // conservative; don't turn an unrelated debug setting into a session stop.
+    let debug_only=text.trim_start().starts_with("[debug]");
+    let specific=["not a bot", "captcha", "login required"].iter().any(|s|text.contains(s));
+    let sign_in=text.contains("sign in") || text.contains("sign-in");
+    if specific || (sign_in && !debug_only) {
         // Keep the conservative session stop while reporting only fixed,
         // non-identifying clues about what triggered it. A log prefix describes
         // yt-dlp output, not proof of the provider's actual decision.
@@ -178,7 +184,7 @@ pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,py
         for (line, expected) in [
             ("ERROR: Sign in to confirm you are not a bot https://private.invalid/x", "ytdlp_challenge_error_line"),
             ("WARNING: login required C:\\Users\\secret", "ytdlp_challenge_warning_line"),
-            ("[debug] sign-in configuration private", "ytdlp_challenge_debug_line"),
+            ("[debug] Sign in to confirm you are not a bot private", "ytdlp_challenge_debug_line"),
             ("YouTube is requiring a captcha challenge before playback", "ytdlp_challenge_captcha_phrase"),
         ] {
             let mut collector=DiagnosticCollector::default();collector.feed(line.as_bytes());
@@ -187,6 +193,15 @@ pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,py
             assert!(result.contains("ytdlp_sign_in_or_bot_challenge"));
             for secret in ["private.invalid", "Users", "secret", "configuration private"] {assert!(!result.contains(secret));}
         }
+    }
+    #[test] fn generic_debug_sign_in_settings_are_not_a_challenge() {
+        let mut collector=DiagnosticCollector::default();
+        collector.feed(b"[debug] sign-in configuration private\n[debug] some other runtime info\n");
+        let result=collector.finish();
+        assert!(!result.contains("ytdlp_sign_in_or_bot_challenge"));
+        assert!(!result.contains("private"));
+        assert!(classify("ERROR: Sign in to confirm your age").contains("ytdlp_sign_in_or_bot_challenge"));
+        assert!(classify("[debug] sign in to confirm you are not a bot").contains("ytdlp_sign_in_or_bot_challenge"));
     }
     #[test] fn validated_ids_and_classification_do_not_expose_messages() {
         assert_eq!(classify("C:\\private\\python.exe: No module named yt_dlp"),"ytdlp_python_module_missing");

@@ -92,3 +92,5 @@ The Rust ranking discourages recent uploader/artist repetition. It does not
 synchronize or persist likes/listening history across platforms, and does not
 yet automatically advance when a track finishes. No search, extraction client,
 credential, audio prefetch, or re-encoding changes are made.
+
+Windows 0.19.1 avoids treating generic debug-only mentions of sign-in configuration as an access challenge. Explicit bot, CAPTCHA, login-required and non-debug sign-in clues still stop online playback for the session. This does not bypass an access challenge or establish why a particular PC saw the message; use the privacy-filtered report for the actual clue categories.
