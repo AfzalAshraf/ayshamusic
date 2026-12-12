@@ -335,6 +335,9 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
         }
         drop(library);
         state.listening.lock().unwrap().flush();
+        // Refresh the metadata-only mix for the song that actually started.
+        // Generation checks prevent stale results replacing a newer selection.
+        if !repeat_one {start_mix(state.clone(),&track.id);}
         return (StatusCode::OK, Json(json!({"status":"playing","track":track,"mode":"native","already_started":true})));
     }
     if expected.is_some() && result.0!=StatusCode::CONFLICT {

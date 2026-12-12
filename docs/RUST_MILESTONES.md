@@ -51,3 +51,17 @@ repeat modes retain their existing behavior; Repeat One deliberately repeats.
 If no eligible mix track remains, show an error rather than replay. Metadata
 matching and similarity are imperfect, and behavior is not YouTube Music's
 proprietary recommender. No change to Windows automatic continuation.
+
+### Android current-song mix and variety (2.10.0)
+After a successful track change the existing mix is refreshed using that new
+song's ID; this is one metadata-only provider mix request and does not prefetch
+audio or transmit the on-device likes/listening model. Recent/current tracks
+and likely alternate versions are filtered. In the first eight eligible mix
+candidates, Rust balances bounded local preferences and provider order with a
+soft penalty for matching the current or last three artist/uploader labels;
+shuffle adds variation without bypassing duplicate filtering. Labels may be
+channels rather than performers and matching is approximate. Same-artist songs
+remain possible, including when they are the only candidates. User queue,
+Previous and explicit Repeat settings still take priority. If no fresh track is
+available the app reports it instead of intentionally repeating a song. This
+is not YouTube Music's proprietary recommendation system.
