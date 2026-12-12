@@ -300,19 +300,20 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
     crate::sample_listening(&state);
     let modes=*state.modes.lock().unwrap();
     let entropy=crate::play_modes::entropy();
-    let (mut track,current,history,queued,repeat_one)={
+    let (mut track,current,history,liked,queued,repeat_one)={
         let library=state.library.lock().unwrap();
         let (track,queued,one)=library.candidate(previous,expected.is_some(),modes,entropy);
-        (track,library.current.clone(),library.history.clone(),queued,one)
+        (track,library.current.clone(),library.history.clone(),library.liked.clone(),queued,one)
     };
     let old_current=current.clone();
     if !previous && track.is_none() && modes.repeat!=crate::play_modes::Repeat::All && !repeat_one {
         let Some(current)=current else{return error(StatusCode::CONFLICT,"Play or queue a song first");};
         if state.mix.lock().unwrap().seed.is_empty(){state.mix.lock().unwrap().reset(&current.id);}
         if let Err(reason)=ensure_mix(&state).await{return error(StatusCode::BAD_GATEWAY,reason);}
-        track=state.mix.lock().unwrap().choose_with_shuffle(&current,&history,modes.shuffle,entropy);
+        let preferences=state.listening.lock().unwrap().preferences();
+        track=state.mix.lock().unwrap().choose_personalized(&current,&history,&liked,&preferences,modes.shuffle,entropy);
     }
-    let Some(track) = track else { return error(StatusCode::CONFLICT, if previous { "No previous track" } else { "No fresh songs left in this mix. Play another romantic song to start a new mix." }); };
+    let Some(track) = track else { return error(StatusCode::CONFLICT, if previous { "No previous track" } else { "No fresh songs left in this mix. Choose another song to start a new mix." }); };
     if navigation_ticket!=*crate::PLAY_TICKET.lock().unwrap() {
         return error(StatusCode::CONFLICT,"Playback already changed");
     }

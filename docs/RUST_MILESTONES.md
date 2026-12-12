@@ -39,3 +39,15 @@ editing text; these are not system-wide media keys. Neither change modifies
 providers or the Android/Windows audio engine, enables skip-based deletion, or
 claims improved playback speed. Latest Media3 dependencies need their own
 compatibility and device validation; they were not silently upgraded.
+
+## Android related-song selection (2.9.0)
+Automatic Next still uses the actual provider mix for the selected seed, not
+an additional speculative search or an AI/audio-analysis claim. Among the
+first eight eligible mix tracks, a small on-device metadata preference signal
+from listening and likes can adjust order; provider order is the tie-breaker.
+Current and last 50 history tracks and recognized title variants are excluded.
+Shuffle chooses from eligible candidates. Explicit queue, Previous and selected
+repeat modes retain their existing behavior; Repeat One deliberately repeats.
+If no eligible mix track remains, show an error rather than replay. Metadata
+matching and similarity are imperfect, and behavior is not YouTube Music's
+proprietary recommender. No change to Windows automatic continuation.
