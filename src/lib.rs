@@ -155,6 +155,22 @@ pub fn windows_desktop_router(files_dir: String, cache_dir: String) -> Result<Ro
     Ok(router(Arc::new(None)))
 }
 
+/// One anonymous, bounded current-song mix request for the Windows UI.
+/// Only the current ID is sent upstream; history is used locally for filtering.
+#[cfg(target_os="windows")]
+pub async fn windows_related_song(current:serde_json::Value,history:Vec<serde_json::Value>)->Result<serde_json::Value,String> {
+    let current:android_catalog::Track=serde_json::from_value(current).map_err(|_|"mix_invalid_track")?;
+    let current=current.normalized().map_err(|_|"mix_invalid_track")?;
+    let history:Vec<_>=history.into_iter().rev().take(50).filter_map(|item|serde_json::from_value::<android_catalog::Track>(item).ok()).filter_map(|item|item.normalized().ok()).collect();
+    let http=http_client().ok_or("mix_unavailable")?;
+    // Deliberately avoid cookies, account auth and extra visitor requests.
+    let hits=tokio::time::timeout(std::time::Duration::from_secs(12),youtube::mix(http,&current.id,None)).await.map_err(|_|"mix_timeout")?.map_err(|_|"mix_unavailable")?;
+    let tracks=hits.into_iter().filter_map(|hit|android_catalog::Track{id:hit.video_id,title:hit.title,artist:hit.channel,thumbnail:String::new(),url:String::new()}.normalized().ok()).collect();
+    let mut mix=mix::Mix::default();mix.fill(0,tracks);
+    let chosen=mix.choose_personalized(&current,&history,&[],&listening::Preferences::default(),false,0).ok_or("mix_no_fresh_songs")?;
+    serde_json::to_value(chosen).map_err(|_|"mix_unavailable".into())
+}
+
 /// Play a file explicitly selected in the native Windows app. No HTTP endpoint
 /// accepts paths; the file is read locally and never uploaded or modified.
 #[cfg(target_os = "windows")]

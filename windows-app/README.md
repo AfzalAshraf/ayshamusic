@@ -84,3 +84,11 @@ Windows 0.18.0 adds window-focused keyboard shortcuts: Ctrl+P toggles
 play/pause, Ctrl+S stops, Ctrl+B selects the previous list item and Ctrl+F the
 next. They are not global media keys and do not operate while typing into a text
 field. The current list boundaries and provider challenge stop remain in force.
+
+Windows 0.19.0 adds an on-demand related song when Next reaches the end of an
+online results list. It sends the current song ID in a single anonymous mix
+metadata request; up to 50 recent plays stay in memory for local filtering.
+The Rust ranking discourages recent uploader/artist repetition. It does not
+synchronize or persist likes/listening history across platforms, and does not
+yet automatically advance when a track finishes. No search, extraction client,
+credential, audio prefetch, or re-encoding changes are made.
