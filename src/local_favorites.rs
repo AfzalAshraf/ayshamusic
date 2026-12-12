@@ -25,6 +25,13 @@ impl LocalFavorites {
         db.execute("INSERT INTO skip_delete_counts(id,count,last_session) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET count=excluded.count,last_session=excluded.last_session",params![id,count,session])?;
         Ok(Some(count))
     }
+    /// Metadata for saved and unliked songs as well as current favorites.
+    /// Only local display metadata is returned, never file paths.
+    pub fn known_metadata(&self)->rusqlite::Result<Vec<Track>> {
+        let db=self.db.lock().unwrap();let mut stmt=db.prepare("SELECT id,title,artist FROM favorites ORDER BY rowid LIMIT 2000")?;
+        let rows=stmt.query_map([],|r|Ok(Track{id:r.get(0)?,title:r.get(1)?,artist:r.get(2)?,thumbnail:String::new(),url:String::new()}))?;
+        rows.collect()
+    }
     pub fn liked(&self)->rusqlite::Result<Vec<Track>> {
         let db=self.db.lock().unwrap();let mut stmt=db.prepare("SELECT id,title,artist FROM favorites WHERE favorite=1 ORDER BY rowid LIMIT 200")?;
         let rows=stmt.query_map([],|r|Ok(Track{id:r.get(0)?,title:r.get(1)?,artist:r.get(2)?,thumbnail:String::new(),url:String::new()}))?;
@@ -64,6 +71,10 @@ impl LocalFavorites {
         {let db=LocalFavorites::open(&path).unwrap();db.like(&track()).unwrap();assert_eq!(db.next().unwrap().unwrap().id,"abcdefghijk");assert!(db.active("abcdefghijk"));}
         {let db=LocalFavorites::open(&path).unwrap();assert_eq!(db.liked().unwrap().len(),1);assert!(db.next().unwrap().is_some());db.finish("abcdefghijk",true);db.unlike("abcdefghijk").unwrap();assert_eq!(db.liked().unwrap().len(),0);db.like(&track()).unwrap();assert!(db.next().unwrap().is_none());assert_eq!(db.status().unwrap()["items"][0]["status"],"saved");}
         let _=std::fs::remove_file(path);
+    }
+    #[test] fn metadata_remains_available_after_unlike() {
+        let db=LocalFavorites::test_memory();db.like(&track()).unwrap();db.unlike("abcdefghijk").unwrap();
+        let metadata=db.known_metadata().unwrap();assert_eq!(metadata.len(),1);assert_eq!(metadata[0].title,"Song");assert_eq!(metadata[0].artist,"Artist");
     }
     #[test] fn skip_count_requires_verified_local_manual_play_and_deduplicates_session() {
         let db=LocalFavorites::test_memory();let id="abcdefghijk";

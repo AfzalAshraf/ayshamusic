@@ -30,3 +30,13 @@ Aysha file; honor Android scoped-storage permission/ownership failures without
 claiming deletion succeeded; preserve favorites and Telegram; prevent automatic
 favorite re-download and handle concurrent download/replacement safely. Test on
 emulator with disposable owned and non-owned files before offering a build.
+
+### Downloaded-song display titles (2.10.1)
+MediaStore may derive a title from the ID-based filename even if a title was
+supplied when publishing. The Library now replaces that placeholder with the
+original title stored in the local favorites database, including after unlike;
+real embedded/MediaStore titles are not overwritten. It does not rename or
+modify files, make online requests or bulk download. If the app's data was
+removed and the file lacks usable embedded metadata, the original title cannot
+be recovered offline; the filename-derived title remains until metadata is
+available again. Reinstall/MediaStore permission behavior varies by device.

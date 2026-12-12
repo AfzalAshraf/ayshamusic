@@ -206,14 +206,37 @@ fn parse_search(value: &Value) -> Result<Vec<Track>, &'static str> {
     Ok(out)
 }
 async fn queue(Extension(state): Extension<Phone>) -> Json<Value> { Json(json!(state.library.lock().unwrap().queue)) }
-async fn local_music()->(StatusCode,Json<Value>) {
+/// Replace only placeholder titles; keep genuine MediaStore metadata intact.
+fn merge_local_titles(value:&mut Value, known:&[Track]) {
+    let Some(items)=value.get_mut("items").and_then(Value::as_array_mut) else{return;};
+    let known:std::collections::HashMap<&str,&Track>=known.iter().map(|t|(t.id.as_str(),t)).collect();
+    for item in items {
+        let Some(id)=item["id"].as_str().filter(|id|crate::youtube::valid_video_id(id)).map(str::to_owned) else{continue;};
+        let Some(metadata)=known.get(id.as_str()) else{continue;};
+        let title=item["title"].as_str().unwrap_or("").trim();
+        let placeholder=title.is_empty() || title.eq_ignore_ascii_case("<unknown>") || title.eq_ignore_ascii_case("Aysha song") || title==format!("Aysha song · {id}") || title.eq_ignore_ascii_case(&format!("Aysha-{id}")) || title.eq_ignore_ascii_case(&format!("Aysha-{id}.m4a"));
+        let saved=metadata.title.trim();
+        if placeholder && !saved.is_empty() && saved!=format!("Aysha-{id}") && saved!="Aysha song" {
+            item["title"]=json!(saved.chars().filter(|c|!c.is_control()).take(300).collect::<String>());
+        }
+        let artist=item["artist"].as_str().unwrap_or("").trim();
+        if (artist.is_empty() || artist.eq_ignore_ascii_case("<unknown>")) && !metadata.artist.trim().is_empty() {
+            item["artist"]=json!(metadata.artist.chars().filter(|c|!c.is_control()).take(150).collect::<String>());
+        }
+    }
+}
+async fn local_music(Extension(state):Extension<Phone>)->(StatusCode,Json<Value>) {
     #[cfg(target_os="android")]
     {
-        let result=tokio::task::spawn_blocking(crate::android::list_local_songs).await.ok().flatten();
+        let result=tokio::task::spawn_blocking(move || {
+            let mut result=crate::android::list_local_songs()?;
+            if let Some(known)=state.local_favorites.as_ref().and_then(|db|db.known_metadata().ok()) {merge_local_titles(&mut result,&known);}
+            Some(result)
+        }).await.ok().flatten();
         return match result {Some(value)=>(StatusCode::OK,Json(value)),None=>error(StatusCode::SERVICE_UNAVAILABLE,"Music folder unavailable")};
     }
     #[cfg(not(target_os="android"))]
-    {error(StatusCode::SERVICE_UNAVAILABLE,"Music folder available on Android")}
+    {let _=state;error(StatusCode::SERVICE_UNAVAILABLE,"Music folder available on Android")}
 }
 async fn local_downloads(Extension(state):Extension<Phone>)->(StatusCode,Json<Value>) {
     match state.local_favorites.as_ref().and_then(|d|d.status().ok()) {Some(v)=>(StatusCode::OK,Json(v)),None=>error(StatusCode::SERVICE_UNAVAILABLE,"Local downloads unavailable")}
@@ -349,6 +372,19 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn downloaded_title_uses_local_saved_metadata_only_for_placeholders() {
+        let track=Track{id:"abcdefghijk".into(),title:"Original YouTube title".into(),artist:"Singer".into(),thumbnail:String::new(),url:String::new()};
+        let mut result=json!({"items":[
+          {"id":"abcdefghijk","title":"Aysha-abcdefghijk","artist":""},
+          {"id":"abcdefghijk","title":"Aysha-abcdefghijk.m4a","artist":"<unknown>"},
+          {"id":"abcdefghijk","title":"Real embedded title","artist":"Real artist"},
+          {"id":"otherid0001","title":"Aysha-otherid0001","artist":""}
+        ]});
+        merge_local_titles(&mut result,&[track]);
+        assert_eq!(result["items"][0]["title"],"Original YouTube title");assert_eq!(result["items"][1]["artist"],"Singer");
+        assert_eq!(result["items"][2]["title"],"Real embedded title");assert_eq!(result["items"][2]["artist"],"Real artist");
+        assert_eq!(result["items"][3]["title"],"Aysha-otherid0001");
+    }
     #[test] fn repeat_one_only_natural_end_manual_next_skips_and_queue_survives_selection(){
         use crate::play_modes::{Modes,Repeat};
         let mut library=Library::default();let a=Track::from_id("abcdefghijk",None);let b=Track::from_id("nexttrack01",None);
