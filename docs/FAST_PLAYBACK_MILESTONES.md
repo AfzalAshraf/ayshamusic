@@ -111,3 +111,15 @@ unless expressly marked otherwise. Related implementation guidance:
   https://android-developers.googleblog.com/2025/09/a-deep-dive-into-media3-preloadmanager.html
 - yt-dlp upstream options (`--concurrent-fragments`):
   https://github.com/yt-dlp/yt-dlp#download-options
+
+## First M0 increment: Windows 0.19.2 candidate
+
+Settings has opt-in, in-memory timing for one successful online play: elapsed
+from the play request to a recognized audio header, then to player acceptance.
+These are cumulative and neither establishes physical audibility. Canceled and
+failed starts yield no successful sample. It records no track data, saves no
+history, sends no telemetry, and is disabled by default. This covers only two
+stage proxies on Windows, not Android, p50/p95, first rendered sound, network
+shaping, or a speed improvement. Further M0–M5 work remains planned; a genuine
+provider challenge must still stop the session. Offline tests/build do not
+validate actual device timing.

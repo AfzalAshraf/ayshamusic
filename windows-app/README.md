@@ -94,3 +94,12 @@ yet automatically advance when a track finishes. No search, extraction client,
 credential, audio prefetch, or re-encoding changes are made.
 
 Windows 0.19.1 avoids treating generic debug-only mentions of sign-in configuration as an access challenge. Explicit bot, CAPTCHA, login-required and non-debug sign-in clues still stop online playback for the session. This does not bypass an access challenge or establish why a particular PC saw the message; use the privacy-filtered report for the actual clue categories.
+
+Windows 0.19.2 adds an optional, session-only online startup timing display in
+Settings. It reports elapsed time from the play request to the first recognized
+audio header and until the player accepts the source. The latter is a proxy,
+not proof of audible output; failures and cancelled starts do not produce a
+successful sample. It retains only the latest result in memory, does not add
+song information to reports or transmit timing, and is off by default. This
+instrumentation does not itself make playback faster or fix an unknown provider
+challenge. AAC may wait for full download before player acceptance.

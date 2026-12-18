@@ -7,6 +7,7 @@ mod local_audio;
 mod opus_source;
 mod progressive_buffer;
 mod library_settings;
+mod startup_timing;
 
 use axum::{body::{to_bytes, Body}, http::{Method, Request}};
 use eframe::egui::{self, Color32, RichText};
@@ -15,7 +16,7 @@ use std::{sync::mpsc, time::Duration};
 use tower::ServiceExt;
 
 #[derive(Clone)]
-struct RequestSpec { kind: &'static str, method: Method, path: String, body: Option<Value> }
+struct RequestSpec { kind: &'static str, method: Method, path: String, body: Option<Value>, timer:Option<startup_timing::Timer> }
 struct ResultMessage { kind: &'static str, result: Result<Value, String>, http_status: Option<u16> }
 
 fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Receiver<ResultMessage>), String> {
@@ -37,6 +38,7 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
             let app=app.clone();let results=results.clone();
             tokio::spawn(async move {
                 let kind=request.kind;
+                let mut timer=request.timer;
                 let mut http_status=None;
                 let response=async {
                     if kind=="related" {
@@ -54,6 +56,7 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                         let mode=if python.is_some(){"ytdlp_python_mode"}else{"ytdlp_packaged_mode"};
                         let choice=downloader::AudioChoice::from_str(request.body.as_ref().and_then(|v|v["audio_choice"].as_str()).unwrap_or("auto")).ok_or("audio_choice_invalid")?;
                         let input=downloader::fetch_progressive(id,generation.clone(),seq,python,choice,provider_blocked.clone()).await.map_err(|e|format!("{e}, {mode}, {}",choice.code()))?;
+                        if let Some(timer)=timer.as_mut(){timer.header();}
                         match input {
                             downloader::Input::Webm(reader,health) => {
                                 let decoder_health=health.clone();
@@ -65,7 +68,8 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                                 ayshamusic::windows_play_audio_bytes(bytes,generation.clone(),seq).await?;
                             }
                         }
-                        return Ok(json!({"status":"playing"}));
+                        let sample=timer.and_then(|t|t.prepared());
+                        return Ok(json!({"status":"playing","timing":sample.map(|s|json!({"header_ms":s.header_ms,"prepared_ms":s.prepared_ms}))}));
                     }
                     if kind=="local-scan" || kind=="local-restore" || kind=="local-forget" {
                         let folder=request.body.as_ref().and_then(|v|v["path"].as_str()).map(str::to_owned);
@@ -145,6 +149,7 @@ struct Aysha {
     search_cache:Vec<(String,Vec<Value>)>, pending_query:String,
     queue:Vec<QueueItem>, queue_index:Option<usize>,
     related_busy:bool, related_history:Vec<Value>, related_revision:u64,
+    timing_enabled:bool, last_timing:Option<startup_timing::Sample>,
 }
 #[derive(Clone)]
 enum QueueItem { Online(Value), Local(String) }
@@ -211,7 +216,7 @@ impl Aysha {
         if self.events.len()==10 {self.events.remove(0);}
         self.events.push(event);
     }
-    fn send(&self,kind:&'static str,method:Method,path:String,body:Option<Value>) {let _=self.tx.send(RequestSpec{kind,method,path,body});}
+    fn send(&self,kind:&'static str,method:Method,path:String,body:Option<Value>) {let timer=if kind=="play" && self.timing_enabled {Some(startup_timing::Timer::start())}else{None};let _=self.tx.send(RequestSpec{kind,method,path,body,timer});}
     fn search(&mut self) {
         let q=self.query.trim();if q.is_empty() || q.chars().count()>200 {self.status="Enter a search of 1–200 characters.".into();return;}
         if let Some((_,results))=self.search_cache.iter().find(|(key,_)|key==q) {
@@ -247,6 +252,7 @@ impl Aysha {
         if self.starting || self.provider_blocked {return;}
         let Some(id)=track["id"].as_str() else{return};
         self.related_revision=self.related_revision.wrapping_add(1);
+        self.last_timing=None;
         self.pending_title=track["title"].as_str().unwrap_or("Online song").chars().take(200).collect();
         self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"python_path":self.python_path.as_ref().and_then(|p|p.to_str()),"audio_choice":match self.audio_choice {downloader::AudioChoice::Auto=>"auto",downloader::AudioChoice::Opus=>"opus",downloader::AudioChoice::Aac=>"aac"}})));
         self.starting=true;self.status="Connecting to the selected song… The previous song may continue until it is ready.".into();
@@ -278,6 +284,7 @@ impl eframe::App for Aysha {
                     },
                     "local-forget"=>{self.scanning=false;self.local_songs.clear();self.local_folder=None;self.local_notice="Folder forgotten. Your music files were not deleted.".into();},
                     "play"|"local-play"=>{self.starting=false;self.now_playing=self.pending_title.clone();self.status="Playing requested song.".into();
+                        if msg.kind=="play" && self.timing_enabled {self.last_timing=value["timing"]["header_ms"].as_u64().zip(value["timing"]["prepared_ms"].as_u64()).map(|(header_ms,prepared_ms)|startup_timing::Sample{header_ms,prepared_ms});}
                         if msg.kind=="play" {if let Some(QueueItem::Online(track))=self.queue_index.and_then(|i|self.queue.get(i)) {if !self.related_history.last().is_some_and(|v|v["id"]==track["id"]) {self.related_history.push(track.clone());if self.related_history.len()>50{self.related_history.remove(0);}}}}
                     },
                     "player"=>{
@@ -486,6 +493,10 @@ impl eframe::App for Aysha {
                         ui.add_space(18.0);
                         ui.label(RichText::new("Diagnostics").size(20.0).strong());
                         ui.label(RichText::new("Reports stay on this device unless you choose to copy them.").color(MUTED));
+                        if ui.checkbox(&mut self.timing_enabled,"Measure online startup for this session").changed() && !self.timing_enabled {self.last_timing=None;}
+                        ui.label(RichText::new("Optional, local-only timing; no song information is recorded. The player-accepted time is not a measurement of audible speaker output.").color(MUTED));
+                        if let Some(sample)=self.last_timing {ui.label(sample.label());}
+
                         ui.horizontal_wrapped(|ui|{
                             if ui.button("View error report").clicked(){self.show_report=true;}
                             if ui.button("Copy error report").clicked(){ctx.copy_text(diagnostics::report(&self.events,&self.player));self.status="Report sent to clipboard. Review it before sharing.".into();}
@@ -518,11 +529,11 @@ fn main() -> eframe::Result {
     let (tx,rx)=match worker() {Ok(pair)=>pair,Err(error)=>{eprintln!("{error}");return Ok(());}};
     // Poll in a dedicated thread: GUI repaint frequency does not control audio.
     let status=tx.clone();std::thread::spawn(move || loop {
-        if status.send(RequestSpec{kind:"player",method:Method::GET,path:"/api/player".into(),body:None}).is_err(){break;}
+        if status.send(RequestSpec{kind:"player",method:Method::GET,path:"/api/player".into(),body:None,timer:None}).is_err(){break;}
         std::thread::sleep(Duration::from_secs(1));
     });
-    let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None});
-    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None,related_busy:false,related_history:Vec::new(),related_revision:0};
+    let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None,timer:None});
+    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None,related_busy:false,related_history:Vec::new(),related_revision:0,timing_enabled:false,last_timing:None};
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1120.0,760.0]).with_min_inner_size([580.0,480.0]),..Default::default()};
     eframe::run_native("Aysha Music",options,Box::new(|cc|{configure_style(&cc.egui_ctx);Ok(Box::new(app))}))
 }
