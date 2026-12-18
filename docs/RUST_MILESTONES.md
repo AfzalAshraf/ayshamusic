@@ -65,3 +65,9 @@ remain possible, including when they are the only candidates. User queue,
 Previous and explicit Repeat settings still take priority. If no fresh track is
 available the app reports it instead of intentionally repeating a song. This
 is not YouTube Music's proprietary recommendation system.
+
+## Click-to-play roadmap
+
+See [Fast playback milestones](FAST_PLAYBACK_MILESTONES.md) for the
+measurement-first Android and Windows plan, including safe evaluation of
+parallel downloads. It is a plan, not an implemented speed improvement.

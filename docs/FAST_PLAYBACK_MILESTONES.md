@@ -1,0 +1,113 @@
+# Fast, reliable click-to-play: milestone plan
+
+Goal: the selected song begins reliably with as little waiting as practical,
+like a modern music player. No fixed startup target or parity is claimed until
+measured on the user's devices and networks. Each milestone is **planned**
+unless expressly marked otherwise. Related implementation guidance:
+`skills/fast-playback/SKILL.md`.
+
+## Current baseline, not a new speed claim
+
+- Android uses Rust acquisition and Media3 output; its queue/repeat rules and
+  actual provider mix remain authoritative. Android device playback was
+  previously confirmed by the user, not benchmarked across devices/networks.
+- Windows uses native Rust UI/playback with packaged yt-dlp/Python and Deno;
+  progressive WebM/Opus starts decoding before download completes, while AAC/MP4
+  currently waits for the full file. libopus is C. Physical latency and live
+  progressive delivery have not been measured. No auto-updater.
+- Windows user reports first track plays but subsequent selections hit the
+  session challenge stop. 0.19.1 addressed one demonstrable false positive,
+  not the user's unidentified cause. Offline fixtures plus a reviewed,
+  privacy-filtered report are needed; a genuine challenge remains terminal.
+
+## M0 — Measure before tuning
+
+- Add opt-in local-only per-play stage timing: click, resolution start/finish,
+  first byte, decoder ready, first rendered audio or explicitly named proxy,
+  buffering events, completion, cancellation, failure. Monotonic clock, bounded
+  storage, no raw URLs, provider text, paths, song names/IDs or secrets.
+- Separately record actual audible output using a device/loopback test when
+  available; player state or decoded frames alone are not proof of speaker sound.
+- On repeatable local fixture and synthetic slow/fast network, collect at least
+  30 successes per scenario where feasible; report p50/p95, count and failures,
+  cancel time, rebuffer time, transferred bytes and peak process memory. Record
+  device, OS, build, network shaping, cold/warm state and run order. No telemetry.
+- Gate: tests prove events ordered and failures excluded from latency success;
+  publish baseline rather than inventing a universal time target.
+
+## M1 — Reliable controls and first playable data
+
+- Reproduce Windows post-first-song blocking **offline** with stderr fixtures,
+  including benign warning after success and explicit challenges. Use the user's
+  reviewed diagnostic codes if provided. Preserve terminal genuine restrictions;
+  don't classify successful bytes alone as proof a challenge is false.
+- Profile the critical path; remove only measured redundant work and contention.
+  Playback commands remain responsive during preparation; cancel stale results,
+  workers and decoder on Stop/replace; distinguish EOF/error.
+- Gate: rapid repeated Play/Next/Stop, failed/stalled download, stale responses,
+  buffering and cancellation tests on both platforms as applicable. Repeat M0
+  against baseline. Current-song playback always outranks background work.
+
+## M2 — Progressive, original-audio startup
+
+- Preserve Android validated source/range policy and Media3 lifecycle; Windows
+  ordered WebM/Opus streaming and bounded input. Investigate whether MP4 indexes
+  can be read safely without a whole-file wait; keep fallback when not possible.
+- On controlled fixtures cover head/tail index layouts, partial input, stalled
+  source, end-of-stream vs truncation, memory bounds and stop/replace. Original
+  audio only; no video stream or transcoding. No claim of instant playback for
+  containers or sources that cannot stream safely.
+- Gate: same-device before/after stage timings plus full-track and cancellation
+  correctness. Emulator/synthetic-only results do not prove physical playback.
+
+## M3 — Next-song preparation, with consent and budgets
+
+- Evaluate Media3 playlist preloading or DefaultPreloadManager only if compatible
+  with the pinned version and current architecture; the latter requires the
+  manager and player to share the appropriate builder/lifecycle. Limit to the
+  one genuinely likely next item; remove/release on queue, repeat, stop, network
+  and lifecycle changes. The user's queue and repeat override recommendations.
+- First explore local preparation and metadata already obtained. Any additional
+  speculative provider/media fetch requires asking the user, since it consumes
+  data and sends another song to the provider. No local history or likes upload.
+  Current song gets priority; limit memory, bytes and battery; stop preloading
+  on challenge or resource pressure. Windows needs separate design and tests.
+- Gate: no stale song plays, bounded unused traffic, no current-track rebuffer
+  regression, and measured Next benefit. Otherwise leave it disabled.
+
+## M4 — Download concurrency experiment, not a default
+
+- Benchmark 1, 2, 4, 8, 16 only against deterministic local/authorized test
+  fixtures and realistic file sizes/network conditions. Prioritize time to
+  first contiguous playable bytes, not just total throughput; measure failures,
+  requests, CPU, memory, bytes and interference with current playback.
+- yt-dlp `--concurrent-fragments` applies to DASH/HLS fragments; it does not
+  create 16 chunks for every file or guarantee faster first audio. Do not enable
+  it blindly for the currently approved Windows source. Direct parallel HTTP
+  ranges are a different design: verify exact 206 range and validators, ordered
+  assembly, integrity, total byte/time/worker limits and cancellation.
+- No concurrency to evade a throttle, challenge or access control. No additional
+  real-provider requests without separate explicit permission. Only propose a
+  compatible, bounded change if benchmarks justify it and the user approves the
+  resulting data/request behavior; otherwise retain sequential streaming.
+
+## M5 — Release gates and gradual Rust migration
+
+- Local offline fixtures, host/platform tests, Android emulator and Windows
+  build each have separate evidence. Provide installable candidates and honest
+  caveats; user/device confirmation is separate. Preserve Android signing and
+  data; do not ask for uninstall as a fix. Use no automatic updater.
+- Profile Rust migration opportunities independently of playback fixes; replacing
+  bundled tools must preserve functional source behavior and licensing. Never
+  claim all-Rust while yt-dlp/Python, Deno or libopus are in the shipped path.
+- Roll back a change if latency, failure rate, memory, data use or control
+  correctness regresses; publish actual before/after numbers and revision.
+
+## References (research; not evidence of Aysha performance)
+
+- Android Developers, playlist preloading and DefaultPreloadManager:
+  https://developer.android.com/blog/posts/elevating-media-playback-introducing-preloading-with-media3-part-1
+- Android Developers, preload lifecycle and memory considerations:
+  https://android-developers.googleblog.com/2025/09/a-deep-dive-into-media3-preloadmanager.html
+- yt-dlp upstream options (`--concurrent-fragments`):
+  https://github.com/yt-dlp/yt-dlp#download-options
