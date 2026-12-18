@@ -1,0 +1,50 @@
+name: Windows Python desktop candidate
+on:
+  push:
+    branches: ["arena/**", main]
+    paths: ["windows-python/**", ".github/workflows/windows-python.yml"]
+  pull_request:
+    paths: ["windows-python/**", ".github/workflows/windows-python.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python desktop dependencies
+        working-directory: windows-python
+        run: python -m pip install -r requirements.txt
+      - name: Run offline policy and GUI tests
+        working-directory: windows-python
+        run: python -m unittest -v test_core test_gui
+      - name: Test local synthetic audio downloads
+        run: python windows-app/fixtures/test_offline_download.py (Get-Command python).Source --python
+      - name: Package Python desktop app
+        working-directory: windows-python
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name AyshaMusicPython --collect-all yt_dlp --collect-all yt_dlp_ejs app.py
+      - name: Bundle pinned Deno and attribution
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP/deno.zip"
+          $dir = "$env:RUNNER_TEMP/deno-dist"
+          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf") { throw "Deno checksum mismatch" }
+          Expand-Archive -Path $zip -DestinationPath $dir
+          Copy-Item "$dir/deno.exe" "windows-python/dist/AyshaMusicPython/deno.exe"
+          Copy-Item windows-python/README.md windows-python/dist/AyshaMusicPython/README.txt
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md" -OutFile "windows-python/dist/AyshaMusicPython/DENO-LICENSE.txt"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.10.26/LICENSE" -OutFile "windows-python/dist/AyshaMusicPython/YT-DLP-LICENSE.txt"
+          python windows-python/package_notices.py windows-python/dist/AyshaMusicPython/THIRD-PARTY-LICENSES
+          if ($LASTEXITCODE -ne 0) { throw "Could not collect Python package license files" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aysha-windows-python-candidate
+          path: windows-python/dist/AyshaMusicPython/
+          if-no-files-found: error
+          retention-days: 14

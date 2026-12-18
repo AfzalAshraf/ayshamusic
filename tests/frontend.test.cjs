@@ -1295,6 +1295,38 @@ test('Android palette selections are serialized to Rust without affecting web pr
   assert.equal(h.quoteStorage.get('aysha.color-theme.v1'),'charcoal');
 });
 
+test('Android migrates existing quote choices to Rust and preserves the local mirror', async () => {
+  const quotes=new Map([['aysha.comfort.v1',JSON.stringify({version:1,saved:['love-1'],more:{love:2},personalize:true})]]);
+  const h=harness(false,new Map(),quotes);
+  vm.runInContext('state.nativePlayback=true',h.context);
+  h.context.fetch=async(url,opts)=>{h.calls.push({url,opts});return {ok:true,json:async()=>url==='/api/quote_preferences' && opts.method==='GET'?{preferences:null}:{status:'ok'}};};
+  h.context.initializeQuotes();
+  await vm.runInContext('quoteRustRead',h.context);await vm.runInContext('quoteRustWrites',h.context);
+  const sent=h.calls.find(c=>c.url==='/api/quote_preferences' && c.opts.method==='POST');
+  assert.deepEqual(JSON.parse(sent.opts.body),{version:1,saved:['love-1'],more:{love:2},personalize:true});
+  assert.ok(quotes.has('aysha.comfort.v1'));assert.equal(quotes.has('aysha.comfort.rust-pending.v1'),false);
+});
+
+test('a new quote choice wins over a delayed Rust read', async () => {
+  const h=harness();vm.runInContext('state.nativePlayback=true',h.context);
+  let resolve;const waiting=new Promise(r=>resolve=r);
+  h.context.fetch=async(url,opts)=>{h.calls.push({url,opts});if(url==='/api/quote_preferences' && opts.method==='GET'){await waiting;return {ok:true,json:async()=>({preferences:{version:1,saved:['rest-1'],more:{},personalize:false}})};}return {ok:true,json:async()=>({status:'ok'})};};
+  h.context.initializeQuotes();h.context.toggleQuoteSave();resolve();
+  await vm.runInContext('quoteRustRead',h.context);await vm.runInContext('quoteRustWrites',h.context);
+  const post=h.calls.filter(c=>c.url==='/api/quote_preferences' && c.opts.method==='POST').at(-1);
+  assert.deepEqual(JSON.parse(post.opts.body).saved,['love-1']);
+  assert.equal(JSON.parse(h.quoteStorage.get('aysha.comfort.v1')).saved[0],'love-1');
+});
+
+test('failed Rust quote sync retains dirty local preference for retry', async () => {
+  const h=harness();vm.runInContext('state.nativePlayback=true',h.context);
+  h.context.fetch=async()=>{throw new Error('backend unavailable');};
+  h.context.initializeQuotes();h.context.toggleQuoteSave();
+  await vm.runInContext('quoteRustRead',h.context);await vm.runInContext('quoteRustWrites',h.context);
+  assert.equal(h.quoteStorage.get('aysha.comfort.rust-pending.v1'),'1');
+  assert.equal(JSON.parse(h.quoteStorage.get('aysha.comfort.v1')).saved[0],'love-1');
+});
+
 test('home contains no playback Test button', () => {
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname,'../src/index.html'),'utf8'),/id="hero-selftest"|>Test<\/button>/);
 });
@@ -1316,4 +1348,81 @@ test('confirmed native share omits untrusted placeholder metadata and uses the a
   h.context.receiveSharedVideo('abcdefghijk');await h.context.confirmSharedVideo();
   const body=JSON.parse(h.calls.find(c=>c.url==='/api/play').opts.body);
   assert.deepEqual(body,{video_id:'abcdefghijk'});assert.equal(vm.runInContext('state.current_track.title',h.context),'Actual provider title');
+});
+
+
+test('native buffering after resume keeps Pause available', async () => {
+  const h=harness();
+  vm.runInContext('state.nativePlayback=true;state.current_track={id:"abcdefghijk"};state.playMode="native";state.is_playing=false;state.stopped=false',h.context);
+  h.context.fetch=async (url,opts)=>{
+    h.calls.push({url,opts});
+    const data=url==='/api/status'?{native_playback:true}:url==='/api/player'?{state:'buffering',video_id:'abcdefghijk',position_secs:0}: {status:'paused'};
+    return {ok:true,json:async()=>data};
+  };
+  await h.context.pollStatus();
+  assert.equal(vm.runInContext('state.is_playing',h.context),true);
+  await h.context.togglePlay();
+  assert.equal(h.calls.at(-1).url,'/api/pause');
+});
+
+
+test('Android library renders indexed Telegram songs and clears stale rows when signed out', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true;state.nativePlayback=true',h.context);
+  let data={authorized:true,items:[{id:'abcdefghijk',title:'Saved song',artist:'Artist'}]};
+  h.context.fetch=async (url,opts)=>{h.calls.push({url,opts});return {ok:true,json:async()=>data};};
+  vm.runInContext('renderGrid=(items,id)=>{globalThis.renderedSaved=items}',h.context);
+  await h.context.loadTelegramSaved();
+  assert.equal(h.calls.at(-1).url,'/api/tg/saved');
+  assert.equal(h.context.renderedSaved[0].id,'abcdefghijk');
+  assert.equal(h.element('telegram-saved-count').textContent,'1');
+  assert.match(h.element('telegram-saved-status').textContent,/not a full Telegram history/);
+  data={authorized:false,items:[]};await h.context.loadTelegramSaved();
+  assert.equal(h.element('telegram-saved-count').textContent,'0');
+  assert.equal(h.element('telegram-saved-songs').innerHTML,'');
+  assert.match(h.element('telegram-saved-status').textContent,/Connect your Telegram/);
+});
+
+test('saved songs list error does not claim an empty account', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true',h.context);
+  h.context.fetch=async()=>{throw new Error('unavailable')};
+  await h.context.loadTelegramSaved();
+  assert.equal(h.element('telegram-saved-count').textContent,'—');
+  assert.match(h.element('telegram-saved-status').textContent,/Could not load/);
+});
+
+
+test('newest Telegram library refresh wins over stale responses', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true',h.context);
+  let finish;let calls=0;h.context.fetch=async()=>{
+    if (++calls===1) return new Promise(resolve=>{finish=resolve});
+    return {ok:true,json:async()=>({authorized:false,items:[]})};
+  };
+  vm.runInContext('renderGrid=(items)=>{globalThis.renderedSaved=items}',h.context);
+  const older=h.context.loadTelegramSaved();await h.context.loadTelegramSaved();
+  finish({ok:true,json:async()=>({authorized:true,items:[{id:'abcdefghijk',title:'stale',artist:''}]})});await older;
+  assert.equal(h.element('telegram-saved-count').textContent,'0');
+  assert.match(h.element('telegram-saved-status').textContent,/Connect your Telegram/);
+  assert.equal(h.context.renderedSaved,undefined);
+});
+
+test('newest downloaded song refresh wins over a stale failure', async () => {
+  const h=harness();vm.runInContext('nativeAppSettingsReady=true',h.context);
+  let reject;let calls=0;h.context.fetch=async()=>{
+    if (++calls===1) return new Promise((resolve,fail)=>{reject=fail});
+    return {ok:true,json:async()=>({items:[],permission_required:false})};
+  };
+  vm.runInContext('renderGrid=()=>{}',h.context);
+  const older=h.context.loadDownloadedSongs();await h.context.loadDownloadedSongs();reject(new Error('old failure'));await older;
+  assert.match(h.element('downloaded-status').textContent,/No saved songs found/);
+});
+
+test('downloaded selection passes its bounded collection to native playback', async () => {
+  const h=harness();
+  vm.runInContext('state.nativePlayback=true',h.context);
+  const song={id:'abcdefghijk',title:'First',artist:'Singer'};
+  await h.context.playSong(song,{downloadedCollection:[song]});
+  const request=h.calls.find(call=>call.url==='/api/play');
+  const body=JSON.parse(request.opts.body);
+  assert.equal(body.downloaded_collection.length,1);
+  assert.equal(body.downloaded_collection[0].id,song.id);
 });

@@ -11,6 +11,11 @@ mod recommendations;
 mod mix;
 mod play_modes;
 mod color_theme;
+mod quote_preferences;
+mod local_favorites;
+mod favorite_download;
+#[cfg(any(unix, windows))] mod local_media;
+mod shared_link;
 mod listening;
 mod range_media;
 mod pcm_stream;
@@ -140,6 +145,86 @@ pub fn boot(files_dir: String, cache_dir: String) {
 pub fn router(state: SharedCache) -> Router {
     router_with_phone(state, android_catalog::new_state())
 }
+/// In-process Rust desktop adapter. It binds no TCP port and deliberately does
+/// not initialize Android's Telegram archive or background service.
+#[cfg(target_os = "windows")]
+pub fn windows_desktop_router(files_dir: String, cache_dir: String) -> Result<Router, &'static str> {
+    std::fs::create_dir_all(&files_dir).map_err(|_| "Could not create desktop data directory")?;
+    std::fs::create_dir_all(&cache_dir).map_err(|_| "Could not create desktop cache directory")?;
+    PATHS.set((files_dir, cache_dir)).map_err(|_| "Desktop backend already initialized")?;
+    Ok(router(Arc::new(None)))
+}
+
+/// One anonymous, bounded current-song mix request for the Windows UI.
+/// Only the current ID is sent upstream; history is used locally for filtering.
+#[cfg(target_os="windows")]
+pub async fn windows_related_song(current:serde_json::Value,history:Vec<serde_json::Value>)->Result<serde_json::Value,String> {
+    let current:android_catalog::Track=serde_json::from_value(current).map_err(|_|"mix_invalid_track")?;
+    let current=current.normalized().map_err(|_|"mix_invalid_track")?;
+    let history:Vec<_>=history.into_iter().rev().take(50).filter_map(|item|serde_json::from_value::<android_catalog::Track>(item).ok()).filter_map(|item|item.normalized().ok()).collect();
+    let http=http_client().ok_or("mix_unavailable")?;
+    // Deliberately avoid cookies, account auth and extra visitor requests.
+    let hits=tokio::time::timeout(std::time::Duration::from_secs(12),youtube::mix(http,&current.id,None)).await.map_err(|_|"mix_timeout")?.map_err(|_|"mix_unavailable")?;
+    let tracks=hits.into_iter().filter_map(|hit|android_catalog::Track{id:hit.video_id,title:hit.title,artist:hit.channel,thumbnail:String::new(),url:String::new()}.normalized().ok()).collect();
+    let mut mix=mix::Mix::default();mix.fill(0,tracks);
+    let chosen=mix.choose_personalized(&current,&history,&[],&listening::Preferences::default(),false,0).ok_or("mix_no_fresh_songs")?;
+    serde_json::to_value(chosen).map_err(|_|"mix_unavailable".into())
+}
+
+/// Play a file explicitly selected in the native Windows app. No HTTP endpoint
+/// accepts paths; the file is read locally and never uploaded or modified.
+#[cfg(target_os = "windows")]
+pub async fn windows_play_local_file(path: std::path::PathBuf, generation:std::sync::Arc<std::sync::atomic::AtomicU64>, expected:u64) -> Result<(), String> {
+    let title=path.file_name().and_then(|v|v.to_str()).unwrap_or("Local song").chars().take(200).collect::<String>();
+    let ticket={
+        let mut current=PLAY_TICKET.lock().unwrap();
+        if generation.load(std::sync::atomic::Ordering::SeqCst)!=expected {return Err("play_cancelled".into());}
+        *current=current.wrapping_add(1);
+        if let Some(player)=started_player(){player.stop().map_err(|_|"Could not stop current playback".to_owned())?;}
+        *current
+    };
+    let fetch=tokio::task::spawn_blocking(move || {
+        let file=std::fs::File::open(path).map_err(|_|"Could not open the selected file".to_owned())?;
+        local_media::LocalFile::new(file).map_err(|_|"Not a supported M4A file, or file is larger than 64 MB".to_owned())
+    }).await.map_err(|_|"Could not read the selected file".to_owned())??;
+    let len=fetch.len();
+    let media=player::Media{video_id:"local-file".into(),title:Some(title),client:"LOCAL",itag:140,url:String::new(),user_agent:"",content_length:Some(len),fetch:Some(Box::new(fetch)),#[cfg(target_os="windows")] source:None};
+    start_native(media,ticket).await.map_err(|(_,value)|value["detail"].as_str().unwrap_or("Could not play this audio file").to_owned())
+}
+
+/// Accept only bounded MP4 audio fetched by the separately packaged Windows
+/// downloader; a cancellation generation prevents a late download starting.
+#[cfg(target_os="windows")]
+pub async fn windows_play_audio_bytes(bytes:Vec<u8>, generation:std::sync::Arc<std::sync::atomic::AtomicU64>, expected:u64) -> Result<(),String> {
+    use std::sync::atomic::Ordering;
+    if bytes.len()<12 || bytes.len()>64*1024*1024 || &bytes[4..8]!=b"ftyp" {return Err("downloaded_audio_invalid".into());}
+    let len=bytes.len() as u64;
+    let ticket={
+        let mut current=PLAY_TICKET.lock().unwrap();
+        if generation.load(Ordering::SeqCst)!=expected {return Err("play_cancelled".into());}
+        *current=current.wrapping_add(1);
+        if let Some(player)=started_player(){player.stop().map_err(|_|"audio_stop_failed".to_owned())?;}
+        *current
+    };
+    let media=player::Media{video_id:"downloaded-audio".into(),title:Some("Online song".into()),client:"LOCAL",itag:140,url:String::new(),user_agent:"",content_length:Some(len),fetch:Some(Box::new(local_media::MemoryFile::new(bytes))),#[cfg(target_os="windows")] source:None};
+    start_native(media,ticket).await.map_err(|(_,value)|value["detail"].as_str().unwrap_or("audio_prepare_failed").to_owned())
+}
+
+/// Hand an already validated native Windows decoder to the shared audio output.
+#[cfg(target_os="windows")]
+pub async fn windows_play_decoded_source(source:Box<dyn rodio::Source + Send>, health:std::sync::Arc<std::sync::Mutex<Option<String>>>, generation:std::sync::Arc<std::sync::atomic::AtomicU64>, expected:u64)->Result<(),String> {
+    use std::sync::atomic::Ordering;
+    let ticket={
+        let mut current=PLAY_TICKET.lock().unwrap();
+        if generation.load(Ordering::SeqCst)!=expected {return Err("play_cancelled".into());}
+        *current=current.wrapping_add(1);
+        if let Some(player)=started_player(){player.stop().map_err(|_|"audio_stop_failed".to_owned())?;}
+        *current
+    };
+    let media=player::Media{video_id:"decoded-audio".into(),title:Some("Audio".into()),client:"LOCAL",itag:0,url:String::new(),user_agent:"",content_length:None,fetch:None,source:Some((source,health))};
+    start_native(media,ticket).await.map_err(|(_,value)|value["detail"].as_str().unwrap_or("audio_prepare_failed").to_owned())
+}
+
 fn router_with_phone(state: SharedCache, phone: android_catalog::Phone) -> Router {
     Router::new()
         .merge(android_catalog::routes())
@@ -151,6 +236,7 @@ fn router_with_phone(state: SharedCache, phone: android_catalog::Phone) -> Route
         .route("/api/tg/send_code", post(tg_send_code))
         .route("/api/tg/verify_code", post(tg_verify_code))
         .route("/api/tg/status", get(tg_status))
+        .route("/api/tg/saved", get(tg_saved))
         .route("/api/tg/cancel", post(tg_cancel))
         .route("/api/seek", post(seek))
         .route("/api/tg/configure", post(tg_configure))
@@ -194,6 +280,9 @@ async fn serve(files_dir: String, cache_dir: String) {
         tokio::spawn(tg_storage::worker(cache.clone()));
     }
     let phone = android_catalog::new_state();
+    if let (Some(downloads), Some((_,cache)))=(phone.local_favorites.as_ref(),paths()) {
+        tokio::spawn(favorite_download::worker(downloads.clone(),std::path::PathBuf::from(cache)));
+    }
     let sampling = phone.clone();
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -370,6 +459,16 @@ async fn seek(Json(body):Json<SeekBody>)->(StatusCode,Json<Value>) {
     }
 }
 
+/// Local index of confirmed Telegram saves; does not search Telegram or expose message IDs.
+async fn tg_saved(State(state): State<SharedCache>) -> (StatusCode, Json<Value>) {
+    let Some(manager)=state.as_ref() else {return api_error(StatusCode::SERVICE_UNAVAILABLE,"saved_unavailable","Saved songs unavailable".into());};
+    if !manager.telegram().status().await.authorized {return (StatusCode::OK,Json(json!({"authorized":false,"items":[]})));}
+    match manager.saved_items() {
+        Ok(items)=>(StatusCode::OK,Json(json!({"authorized":true,"items":items}))),
+        Err(_)=>api_error(StatusCode::SERVICE_UNAVAILABLE,"saved_unavailable","Saved songs unavailable".into()),
+    }
+}
+
 /// `GET /api/tg/status` - login state for the login modal / sidebar.
 async fn tg_status(State(state): State<SharedCache>) -> Json<Value> {
     let Some(manager) = state.as_ref() else {
@@ -402,6 +501,10 @@ struct PlayBody {
     client: Option<String>,
     #[serde(default)]
     track: Option<android_catalog::Track>,
+    #[serde(default)]
+    downloaded_collection: Option<Vec<android_catalog::Track>>,
+    #[serde(skip)]
+    local_only: bool,
 }
 
 fn api_error(status: StatusCode, code: &str, message: String) -> (StatusCode, Json<Value>) {
@@ -421,13 +524,20 @@ async fn play(Extension(phone): Extension<android_catalog::Phone>, Json(body): J
     sample_listening(&phone);
     let supplied=body.track.clone();
     let id=body.video_id.trim().to_owned();
+    let collection=match body.downloaded_collection.as_ref() {
+        Some(items) => match android_catalog::downloaded_collection(items,&id) {
+            Some(items)=>Some(items),None=>return api_error(StatusCode::BAD_REQUEST,"invalid_collection","Invalid downloaded-song collection".into()),
+        },
+        None=>None,
+    };
+    let mut body=body;body.local_only=collection.is_some();
     let result=play_audio(body).await;
     if result.0.is_success() {
         if let Some(track)=old.filter(|t|t.id!=id) {phone.listening.lock().unwrap().skip(&track);}
         let title=result.1.0["title"].as_str().map(str::to_owned);
         let track=supplied.filter(|t|t.id==id).and_then(|t|t.normalized().ok()).unwrap_or_else(||android_catalog::Track::from_id(&id,title));
-        {let mut library=phone.library.lock().unwrap();library.selected(&track);library.remember(track.clone());}
-        android_catalog::start_mix(phone.clone(), &track.id);
+        {let mut library=phone.library.lock().unwrap();library.set_downloaded(collection.clone(),&track.id);library.selected(&track);library.remember(track.clone());}
+        if collection.is_none(){android_catalog::start_mix(phone.clone(), &track.id);}
         phone.listening.lock().unwrap().flush();
     }
     result
@@ -435,7 +545,7 @@ async fn play(Extension(phone): Extension<android_catalog::Phone>, Json(body): J
 async fn play_audio(body: PlayBody) -> (StatusCode, Json<Value>) {
     let Some(client)=http_client() else {return api_error(StatusCode::SERVICE_UNAVAILABLE,"http_client","HTTP client unavailable".into());};
     let forced=match forced_client(body.client.as_deref()) {Ok(value)=>value,Err(error)=>return error};
-    match start_track(client,body.video_id.trim(),forced).await {
+    match start_track(client,body.video_id.trim(),forced,body.local_only).await {
         Ok(payload)=>{
             if let (Some(cache),Some(track))=(cache_manager(),body.track.as_ref()) {
                 if track.id==body.video_id.trim() {let _=cache.update_source(&track.id,&track.artist);}
@@ -482,6 +592,7 @@ async fn start_track(
     client: &reqwest::Client,
     video_id: &str,
     forced: Option<youtube::InnertubeClient>,
+    local_only: bool,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     use youtube::ResolveError;
 
@@ -502,6 +613,20 @@ async fn start_track(
     };
 
     if forced.is_none() {
+        // A completed local file wins before any Telegram or provider request.
+        #[cfg(target_os="android")]
+        {
+            let id=video_id.to_owned();
+            let local=tokio::task::spawn_blocking(move || android::open_local_media(&id)).await.ok().flatten();
+            if *PLAY_TICKET.lock().unwrap()!=ticket {return Err(api_error(StatusCode::CONFLICT,"play_cancelled","Playback was stopped while preparing".into()));}
+            if let Some(media)=local {
+                if start_native(media,ticket).await.is_ok() {
+                    return Ok(json!({"status":"playing","video_id":video_id,"source":"local"}));
+                }
+                if *PLAY_TICKET.lock().unwrap()!=ticket {return Err(api_error(StatusCode::CONFLICT,"play_cancelled","Playback was stopped while preparing".into()));}
+            }
+        }
+        if local_only {return Err(api_error(StatusCode::NOT_FOUND,"local_song_unavailable","Downloaded song is unavailable. Refresh the Music folder.".into()));}
         if let Some(cache)=cache_manager() {
             // Telegram must not add a15s cloud search to every uncached skip.
             if let Ok(Ok(Some(media)))=tokio::time::timeout(std::time::Duration::from_secs(4),tg_storage::lookup(&cache,video_id)).await {
@@ -514,6 +639,10 @@ async fn start_track(
     }
     let visitor = visitor(client).await;
     let visitor_value = visitor.attached().then(|| visitor.value.as_str());
+    // A Windows provider refusal is not authorization to rotate identities.
+    #[cfg(target_os="windows")]
+    let profiles=forced.map(|p|vec![p]).unwrap_or_else(||vec![youtube::ANDROID]);
+    #[cfg(not(target_os="windows"))]
     let profiles=forced.map(|p|vec![p]).unwrap_or_else(||youtube::playback_clients(audio_engine_name() == "media3").to_vec());
     let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(60);
     let selected=source_selection::select(&profiles,|profile| async move {
@@ -525,6 +654,7 @@ async fn start_track(
                 video_id:audio.video_id.clone(),title:audio.title.clone(),client:audio.client,
                 itag:audio.itag,url:audio.url.clone(),user_agent:audio.user_agent(),
                 content_length:audio.content_length,fetch:None,
+                #[cfg(target_os="windows")] source:None,
             },ticket).await.map_err(|(_,error)|error["detail"].as_str().unwrap_or("audio_prepare_failed").to_string())?;
             Ok(audio)
         };
@@ -996,6 +1126,56 @@ mod android {
         if result.is_err() {let _=env.exception_clear();return Err("Android audio command failed".into());}Ok(())
     }
 
+    pub(super) fn open_local_media(id:&str)->Option<crate::player::Media> {
+        use std::os::fd::FromRawFd;
+        if !crate::youtube::valid_video_id(id){return None;}
+        let (vm,bridge)=PLATFORM.get()?;
+        let mut env=vm.attach_current_thread().ok()?;
+        let value=env.new_string(id).ok()?;
+        let result=env.call_method(bridge.as_obj(),"openLocalSong","(Ljava/lang/String;)I",&[jni::objects::JValue::Object(value.as_ref())]);
+        let fd=match result {Ok(value)=>value.i().ok()?,Err(_)=>{let _=env.exception_clear();return None;}};
+        if fd<0{return None;}
+        // LocalMusic detached this read-only descriptor and transfers ownership.
+        let file=unsafe{std::fs::File::from_raw_fd(fd)};
+        let fetch=crate::local_media::LocalFile::new(file).ok()?;
+        let len=fetch.len();
+        Some(crate::player::Media{video_id:id.into(),title:None,client:"LOCAL",itag:140,url:String::new(),user_agent:"",content_length:Some(len),fetch:Some(Box::new(fetch))})
+    }
+    pub(super) fn list_local_songs()->Option<serde_json::Value> {
+        let (vm,bridge)=PLATFORM.get()?;let mut env=vm.attach_current_thread().ok()?;
+        let value=match env.call_method(bridge.as_obj(),"listLocalSongs","()Ljava/lang/String;",&[]) {Ok(value)=>value,Err(_)=>{let _=env.exception_clear();return None;}};
+        let object=value.l().ok()?;if object.is_null(){return None;}
+        let string=JString::from(object);let text:String=env.get_string(&string).ok()?.into();
+        if text.len()>512*1024{return None;}
+        let mut result:serde_json::Value=serde_json::from_str(&text).ok()?;
+        let items=result.get_mut("items")?.as_array_mut()?;
+        items.truncate(500);
+        items.retain(|v|v["id"].as_str().is_some_and(crate::youtube::valid_video_id) && v["title"].as_str().is_some_and(|s|s.chars().count()<=300) && v["artist"].as_str().is_some_and(|s|s.chars().count()<=150));
+        Some(result)
+    }
+
+    pub(super) fn can_publish_favorites()->bool {
+        let Some((vm,bridge))=PLATFORM.get() else{return false};
+        let Ok(mut env)=vm.attach_current_thread() else{return false};
+        match env.call_method(bridge.as_obj(),"canPublishFavorites","()Z",&[]) {
+            Ok(value)=>value.z().unwrap_or(false),Err(_)=>{let _=env.exception_clear();false}
+        }
+    }
+
+    pub(super) fn publish_favorite(path:&std::path::Path,id:&str,title:&str,artist:&str)->bool {
+        let Some((vm,bridge))=PLATFORM.get() else{return false};
+        let Ok(mut env)=vm.attach_current_thread() else{return false};
+        let Some(path)=path.to_str() else{return false};
+        let Ok(path)=env.new_string(path) else{return false};
+        let Ok(id)=env.new_string(id) else{return false};
+        let Ok(title)=env.new_string(title) else{return false};
+        let Ok(artist)=env.new_string(artist) else{return false};
+        let result=env.call_method(bridge.as_obj(),"publishFavorite","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",&[
+            jni::objects::JValue::Object(path.as_ref()),jni::objects::JValue::Object(id.as_ref()),
+            jni::objects::JValue::Object(title.as_ref()),jni::objects::JValue::Object(artist.as_ref())]);
+        match result {Ok(value)=>value.z().unwrap_or(false),Err(_)=>{let _=env.exception_clear();false}}
+    }
+
     pub(super) fn square_cover(bytes:&[u8])->Option<Vec<u8>> {
         let (vm,bridge)=PLATFORM.get()?;
         let mut env=vm.attach_current_thread().ok()?;
@@ -1037,6 +1217,19 @@ mod android {
     #[no_mangle]
     pub extern "system" fn JNI_OnLoad(_vm: JavaVM, _reserved: *mut c_void) -> jni::sys::jint {
         jni::sys::JNI_VERSION_1_6
+    }
+
+    /// Parse shared text locally; return only a validated video ID, never a URL.
+    #[no_mangle]
+    pub extern "system" fn Java_com_afzal_ayshamusic_RustBridge_sharedVideoId<'local>(
+        mut env: JNIEnv<'local>, _receiver: JObject<'local>, text: JString<'local>,
+    ) -> jni::sys::jstring {
+        if text.is_null() { return std::ptr::null_mut(); }
+        let input: String = match env.get_string(&text) { Ok(value) => value.into(), Err(_) => return std::ptr::null_mut() };
+        match super::shared_link::video_id(&input).and_then(|id| env.new_string(id).ok()) {
+            Some(id) => id.into_raw(),
+            None => std::ptr::null_mut(),
+        }
     }
 
     /// Kotlin supplies application context plus variant port/engine and process instance ID.
@@ -1230,7 +1423,7 @@ mod api_tests {
         let ticket=*PLAY_TICKET.lock().unwrap();
         let app=router(Arc::new(None));
         app.oneshot(post("/api/stop","{}")).await.unwrap();
-        let media=player::Media {video_id:"abcdefghijk".into(),title:None,client:"ANDROID",itag:140,url:String::new(),user_agent:"",content_length:None,fetch:None};
+        let media=player::Media {video_id:"abcdefghijk".into(),title:None,client:"ANDROID",itag:140,url:String::new(),user_agent:"",content_length:None,fetch:None,#[cfg(target_os="windows")] source:None};
         let result=start_native(media,ticket).await.unwrap_err();
         assert_eq!(result.0,StatusCode::CONFLICT);assert_eq!(result.1.0["error"],"play_cancelled");
     }
@@ -1245,6 +1438,18 @@ mod api_tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = json_body(response).await;
         assert_eq!(body["error"], "invalid_video_id");
+    }
+
+    #[tokio::test]
+    async fn quote_preferences_api_validates_and_roundtrips() {
+        let app=router(Arc::new(None));
+        let body=r#"{"version":1,"saved":["love-1"],"more":{"rest":2},"personalize":true}"#;
+        assert_eq!(app.clone().oneshot(post("/api/quote_preferences",body)).await.unwrap().status(),StatusCode::OK);
+        let request=axum::http::Request::builder().uri("/api/quote_preferences").body(Body::empty()).unwrap();
+        assert_eq!(json_body(app.clone().oneshot(request).await.unwrap()).await["preferences"],serde_json::from_str::<serde_json::Value>(body).unwrap());
+        for bad in [r#"{"version":1,"saved":["bad-1"],"more":{},"personalize":true}"#,r#"{"version":1,"saved":[],"more":{"love":9},"personalize":false}"#] {
+            assert_eq!(app.clone().oneshot(post("/api/quote_preferences",bad)).await.unwrap().status(),StatusCode::UNPROCESSABLE_ENTITY);
+        }
     }
 
     #[tokio::test]
