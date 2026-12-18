@@ -1415,3 +1415,14 @@ test('newest downloaded song refresh wins over a stale failure', async () => {
   const older=h.context.loadDownloadedSongs();await h.context.loadDownloadedSongs();reject(new Error('old failure'));await older;
   assert.match(h.element('downloaded-status').textContent,/No saved songs found/);
 });
+
+test('downloaded selection passes its bounded collection to native playback', async () => {
+  const h=harness();
+  vm.runInContext('state.nativePlayback=true',h.context);
+  const song={id:'abcdefghijk',title:'First',artist:'Singer'};
+  await h.context.playSong(song,{downloadedCollection:[song]});
+  const request=h.calls.find(call=>call.url==='/api/play');
+  const body=JSON.parse(request.opts.body);
+  assert.equal(body.downloaded_collection.length,1);
+  assert.equal(body.downloaded_collection[0].id,song.id);
+});

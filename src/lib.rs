@@ -501,6 +501,10 @@ struct PlayBody {
     client: Option<String>,
     #[serde(default)]
     track: Option<android_catalog::Track>,
+    #[serde(default)]
+    downloaded_collection: Option<Vec<android_catalog::Track>>,
+    #[serde(skip)]
+    local_only: bool,
 }
 
 fn api_error(status: StatusCode, code: &str, message: String) -> (StatusCode, Json<Value>) {
@@ -520,13 +524,20 @@ async fn play(Extension(phone): Extension<android_catalog::Phone>, Json(body): J
     sample_listening(&phone);
     let supplied=body.track.clone();
     let id=body.video_id.trim().to_owned();
+    let collection=match body.downloaded_collection.as_ref() {
+        Some(items) => match android_catalog::downloaded_collection(items,&id) {
+            Some(items)=>Some(items),None=>return api_error(StatusCode::BAD_REQUEST,"invalid_collection","Invalid downloaded-song collection".into()),
+        },
+        None=>None,
+    };
+    let mut body=body;body.local_only=collection.is_some();
     let result=play_audio(body).await;
     if result.0.is_success() {
         if let Some(track)=old.filter(|t|t.id!=id) {phone.listening.lock().unwrap().skip(&track);}
         let title=result.1.0["title"].as_str().map(str::to_owned);
         let track=supplied.filter(|t|t.id==id).and_then(|t|t.normalized().ok()).unwrap_or_else(||android_catalog::Track::from_id(&id,title));
-        {let mut library=phone.library.lock().unwrap();library.selected(&track);library.remember(track.clone());}
-        android_catalog::start_mix(phone.clone(), &track.id);
+        {let mut library=phone.library.lock().unwrap();library.set_downloaded(collection.clone(),&track.id);library.selected(&track);library.remember(track.clone());}
+        if collection.is_none(){android_catalog::start_mix(phone.clone(), &track.id);}
         phone.listening.lock().unwrap().flush();
     }
     result
@@ -534,7 +545,7 @@ async fn play(Extension(phone): Extension<android_catalog::Phone>, Json(body): J
 async fn play_audio(body: PlayBody) -> (StatusCode, Json<Value>) {
     let Some(client)=http_client() else {return api_error(StatusCode::SERVICE_UNAVAILABLE,"http_client","HTTP client unavailable".into());};
     let forced=match forced_client(body.client.as_deref()) {Ok(value)=>value,Err(error)=>return error};
-    match start_track(client,body.video_id.trim(),forced).await {
+    match start_track(client,body.video_id.trim(),forced,body.local_only).await {
         Ok(payload)=>{
             if let (Some(cache),Some(track))=(cache_manager(),body.track.as_ref()) {
                 if track.id==body.video_id.trim() {let _=cache.update_source(&track.id,&track.artist);}
@@ -581,6 +592,7 @@ async fn start_track(
     client: &reqwest::Client,
     video_id: &str,
     forced: Option<youtube::InnertubeClient>,
+    local_only: bool,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
     use youtube::ResolveError;
 
@@ -614,6 +626,7 @@ async fn start_track(
                 if *PLAY_TICKET.lock().unwrap()!=ticket {return Err(api_error(StatusCode::CONFLICT,"play_cancelled","Playback was stopped while preparing".into()));}
             }
         }
+        if local_only {return Err(api_error(StatusCode::NOT_FOUND,"local_song_unavailable","Downloaded song is unavailable. Refresh the Music folder.".into()));}
         if let Some(cache)=cache_manager() {
             // Telegram must not add a15s cloud search to every uncached skip.
             if let Ok(Ok(Some(media)))=tokio::time::timeout(std::time::Duration::from_secs(4),tg_storage::lookup(&cache,video_id)).await {

@@ -35,8 +35,41 @@ pub struct Library {
     history: Vec<Track>,
     liked: Vec<Track>,
     cycle: Vec<Track>,
+    downloaded: Option<Vec<Track>>,
+    downloaded_cursor: usize,
+    downloaded_visited: std::collections::HashSet<String>,
+    current_downloaded: bool,
+}
+/// Bound and normalize the visible local list; IDs are still opened only from
+/// Aysha's scoped Music folder, never as arbitrary paths.
+pub fn downloaded_collection(items:&[Track],selected:&str)->Option<Vec<Track>> {
+    if items.is_empty() || items.len()>500 {return None;}
+    let mut seen=std::collections::HashSet::new();
+    let tracks:Vec<_>=items.iter().cloned().filter_map(|t|t.normalized().ok()).filter(|t|seen.insert(t.id.clone())).collect();
+    if tracks.iter().any(|t|t.id==selected){Some(tracks)}else{None}
 }
 impl Library {
+    pub fn set_downloaded(&mut self,items:Option<Vec<Track>>,selected:&str) {
+        self.downloaded_cursor=items.as_ref().and_then(|v|v.iter().position(|t|t.id==selected)).unwrap_or(0);
+        self.downloaded=items;
+        self.downloaded_visited.clear();
+        if self.downloaded.is_some(){self.downloaded_visited.insert(selected.to_owned());}
+        self.current_downloaded=self.downloaded.is_some();
+    }
+    fn downloaded_next(&self,modes:crate::play_modes::Modes,entropy:usize)->Option<Track> {
+        let items=self.downloaded.as_ref()?;
+        if modes.shuffle {
+            let mut candidates:Vec<_>=items.iter().filter(|item|!self.downloaded_visited.contains(&item.id)).collect();
+            if candidates.is_empty() && modes.repeat==crate::play_modes::Repeat::All {
+                candidates=items.iter().enumerate().filter(|(i,_)|*i!=self.downloaded_cursor).map(|(_,t)|t).collect();
+                if candidates.is_empty(){return items.get(self.downloaded_cursor).cloned();}
+            }
+            if candidates.is_empty(){return None;}
+            return Some(candidates[crate::play_modes::pick_index(candidates.len(),true,entropy)].clone());
+        }
+        let next=self.downloaded_cursor+1;
+        if next<items.len(){items.get(next).cloned()}else if modes.repeat==crate::play_modes::Repeat::All {items.first().cloned()}else{None}
+    }
     pub fn selected(&mut self,track:&Track) {
         if !self.cycle.iter().any(|t|t.id==track.id) {if self.cycle.len()>=200{self.cycle.remove(0);}self.cycle.push(track.clone());}
     }
@@ -54,6 +87,7 @@ impl Library {
         let track=if previous {self.history.last().cloned()}
             else if one {self.current.clone()}
             else if queued {self.queue.get(crate::play_modes::pick_index(self.queue.len(),modes.shuffle,entropy)).cloned()}
+            else if self.downloaded.is_some() {self.downloaded_next(modes,entropy)}
             else if modes.repeat==crate::play_modes::Repeat::All {self.cycle_next(modes.shuffle,entropy)} else {None};
         (track,queued,one)
     }
@@ -323,24 +357,30 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
     crate::sample_listening(&state);
     let modes=*state.modes.lock().unwrap();
     let entropy=crate::play_modes::entropy();
-    let (mut track,current,history,liked,queued,repeat_one)={
+    let (mut track,current,history,liked,queued,repeat_one,downloaded,current_downloaded)={
         let library=state.library.lock().unwrap();
         let (track,queued,one)=library.candidate(previous,expected.is_some(),modes,entropy);
-        (track,library.current.clone(),library.history.clone(),library.liked.clone(),queued,one)
+        (track,library.current.clone(),library.history.clone(),library.liked.clone(),queued,one,library.downloaded.is_some(),library.current_downloaded)
     };
     let old_current=current.clone();
-    if !previous && track.is_none() && modes.repeat!=crate::play_modes::Repeat::All && !repeat_one {
+    if !previous && !downloaded && track.is_none() && modes.repeat!=crate::play_modes::Repeat::All && !repeat_one {
         let Some(current)=current else{return error(StatusCode::CONFLICT,"Play or queue a song first");};
         if state.mix.lock().unwrap().seed.is_empty(){state.mix.lock().unwrap().reset(&current.id);}
         if let Err(reason)=ensure_mix(&state).await{return error(StatusCode::BAD_GATEWAY,reason);}
         let preferences=state.listening.lock().unwrap().preferences();
         track=state.mix.lock().unwrap().choose_personalized(&current,&history,&liked,&preferences,modes.shuffle,entropy);
     }
-    let Some(track) = track else { return error(StatusCode::CONFLICT, if previous { "No previous track" } else { "No fresh songs left in this mix. Choose another song to start a new mix." }); };
+    let Some(track) = track else {
+        if downloaded && !previous && expected.is_some() {return (StatusCode::OK,Json(json!({"status":"ended"})));}
+        return error(StatusCode::CONFLICT, if previous { "No previous track" } else if downloaded {"End of downloaded songs"} else { "No fresh songs left in this mix. Choose another song to start a new mix." });
+    };
     if navigation_ticket!=*crate::PLAY_TICKET.lock().unwrap() {
         return error(StatusCode::CONFLICT,"Playback already changed");
     }
-    let result = crate::play_audio(crate::PlayBody { video_id: track.id.clone(), client: None, track: Some(track.clone()) }).await;
+    // Explicit queue retains priority. Only collection selections are forced
+    // local; a missing local file cannot silently become a network stream.
+    let local_only=downloaded && !queued && !previous && (!repeat_one || current_downloaded);
+    let result = crate::play_audio(crate::PlayBody { video_id: track.id.clone(), client: None, track: Some(track.clone()), downloaded_collection:None, local_only }).await;
     if result.0.is_success() {
         *state.autoplay_error.lock().unwrap()=None;
         if !previous && !repeat_one {
@@ -348,6 +388,12 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
             if expected.is_none() {if let Some(old)=old_current.filter(|old|old.id!=track.id) {state.listening.lock().unwrap().skip(&old);}}
         }
         let mut library = state.library.lock().unwrap();
+        library.current_downloaded=local_only;
+        if local_only {
+            if let Some(index)=library.downloaded.as_ref().and_then(|items|items.iter().position(|item|item.id==track.id)){library.downloaded_cursor=index;}
+            if !repeat_one && modes.repeat==crate::play_modes::Repeat::All && library.downloaded_visited.contains(&track.id) {library.downloaded_visited.clear();}
+            library.downloaded_visited.insert(track.id.clone());
+        }
         if previous {
             library.history.pop();
             if let Some(current) = library.current.take() { library.queue.insert(0, current); library.queue.truncate(200); }
@@ -360,7 +406,7 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
         state.listening.lock().unwrap().flush();
         // Refresh the metadata-only mix for the song that actually started.
         // Generation checks prevent stale results replacing a newer selection.
-        if !repeat_one {start_mix(state.clone(),&track.id);}
+        if !repeat_one && !downloaded {start_mix(state.clone(),&track.id);}
         return (StatusCode::OK, Json(json!({"status":"playing","track":track,"mode":"native","already_started":true})));
     }
     if expected.is_some() && result.0!=StatusCode::CONFLICT {
@@ -403,6 +449,19 @@ mod tests {
         assert_eq!(library.candidate(false,false,Modes{shuffle:true,repeat:Repeat::Off},1).0.unwrap().id,c.id);
         assert_eq!(library.queue[0].id,a.id);assert_eq!(library.queue.len(),2);
         library.history.push(a.clone());assert_eq!(library.candidate(true,true,Modes{shuffle:true,repeat:Repeat::One},1).0.unwrap().id,a.id);
+    }
+    #[test] fn downloaded_collection_advances_without_replacing_explicit_queue() {
+        use crate::play_modes::{Modes,Repeat};
+        let a=Track::from_id("abcdefghijk",None);let b=Track::from_id("nexttrack01",None);let c=Track::from_id("nexttrack02",None);
+        let mut lib=Library::default();lib.current=Some(a.clone());lib.set_downloaded(Some(vec![a.clone(),b.clone(),c.clone()]),&a.id);
+        assert_eq!(lib.candidate(false,true,Modes::default(),0).0.unwrap().id,b.id);
+        lib.queue.push(c.clone());let (candidate,queued,_)=lib.candidate(false,true,Modes::default(),0);assert!(queued);assert_eq!(candidate.unwrap().id,c.id);
+        lib.queue.clear();lib.downloaded_cursor=2;
+        assert!(lib.candidate(false,true,Modes::default(),0).0.is_none());
+        assert_eq!(lib.candidate(false,true,Modes{shuffle:false,repeat:Repeat::All},0).0.unwrap().id,a.id);
+        assert_eq!(lib.candidate(false,true,Modes{shuffle:false,repeat:Repeat::One},0).0.unwrap().id,a.id);
+        assert!(downloaded_collection(&[a.clone(),a.clone(),b.clone()],&b.id).is_some_and(|v|v.len()==2));
+        assert!(downloaded_collection(&[a],&b.id).is_none());
     }
     #[tokio::test] async fn overlapping_cached_search_waits_instead_of_local429() {
         let state=new_state();

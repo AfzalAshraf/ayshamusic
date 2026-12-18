@@ -4,13 +4,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json,Value};
 use std::{path::Path, sync::Mutex};
 
-pub struct LocalFavorites { db:Mutex<Connection> }
+pub struct LocalFavorites { db:Mutex<Connection>, pub(crate) wake:tokio::sync::Notify }
 impl LocalFavorites {
     pub fn open(path: &Path)->rusqlite::Result<Self> {Self::from_connection(Connection::open(path)?)}
     #[cfg(test)] pub fn test_memory()->Self {Self::from_connection(Connection::open_in_memory().unwrap()).unwrap()}
     fn from_connection(db:Connection)->rusqlite::Result<Self> {
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS skip_delete_counts (id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_session TEXT NOT NULL); CREATE TABLE IF NOT EXISTS favorites (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, favorite INTEGER NOT NULL, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, total INTEGER, error TEXT); UPDATE favorites SET status='queued', bytes=0, total=NULL WHERE favorite=1 AND status='downloading';")?;
-        Ok(Self{db:Mutex::new(db)})
+        Ok(Self{db:Mutex::new(db),wake:tokio::sync::Notify::new()})
     }
     /// Record one validated manual skip for a local playback session. This is
     /// an offline foundation only; no deletion or playback event is wired yet.
@@ -42,7 +42,7 @@ impl LocalFavorites {
         let known:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM favorites WHERE id=?1)",[&track.id],|r|r.get(0))?;
         let count:u64=db.query_row("SELECT COUNT(*) FROM favorites",[],|r|r.get(0))?;
         if !known && count>=2000 {return Err(rusqlite::Error::InvalidQuery);}
-        db.execute("INSERT INTO favorites(id,title,artist,favorite,status) VALUES(?1,?2,?3,1,'queued') ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,favorite=1,status=CASE WHEN favorites.status='saved' THEN 'saved' ELSE 'queued' END,bytes=0,total=NULL,error=NULL",params![track.id,track.title,track.artist])?; Ok(())
+        db.execute("INSERT INTO favorites(id,title,artist,favorite,status) VALUES(?1,?2,?3,1,'queued') ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,favorite=1,status=CASE WHEN favorites.status='saved' THEN 'saved' ELSE 'queued' END,bytes=0,total=NULL,error=NULL",params![track.id,track.title,track.artist])?; drop(db); self.wake.notify_one(); Ok(())
     }
     pub fn unlike(&self,id:&str)->rusqlite::Result<()> {
         self.db.lock().unwrap().execute("UPDATE favorites SET favorite=0,status=CASE WHEN status='saved' THEN 'saved' ELSE 'cancelled' END WHERE id=?1",[id])?;Ok(())
@@ -55,7 +55,7 @@ impl LocalFavorites {
     }
     pub fn progress(&self,id:&str,bytes:u64,total:Option<u64>) {let _=self.db.lock().unwrap().execute("UPDATE favorites SET bytes=?2,total=?3 WHERE id=?1 AND favorite=1 AND status='downloading'",params![id,bytes,total]);}
     pub fn finish(&self,id:&str,ok:bool) {let _=self.db.lock().unwrap().execute("UPDATE favorites SET status=CASE WHEN favorite=0 THEN 'cancelled' WHEN ?2=1 THEN 'saved' ELSE 'failed' END,error=CASE WHEN ?2=1 THEN NULL ELSE 'Could not save this song. Check storage permission, space, or source availability; tap Retry.' END WHERE id=?1 AND status IN ('downloading','cancelled')",params![id,ok]);}
-    pub fn retry(&self)->rusqlite::Result<usize> {self.db.lock().unwrap().execute("UPDATE favorites SET status='queued',error=NULL,bytes=0,total=NULL WHERE favorite=1 AND status='failed'",[])}
+    pub fn retry(&self)->rusqlite::Result<usize> {let n=self.db.lock().unwrap().execute("UPDATE favorites SET status='queued',error=NULL,bytes=0,total=NULL WHERE favorite=1 AND status='failed'",[])?;if n>0 {self.wake.notify_one();}Ok(n)}
     pub fn status(&self)->rusqlite::Result<Value> {
         let db=self.db.lock().unwrap();let mut stmt=db.prepare("SELECT id,title,status,bytes,total,error FROM favorites WHERE favorite=1 ORDER BY CASE status WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END,rowid LIMIT 200")?;
         let rows=stmt.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,"bytes":r.get::<_,u64>(3)?,"total":r.get::<_,Option<u64>>(4)?,"error":r.get::<_,Option<String>>(5)?})))?;
@@ -88,6 +88,13 @@ impl LocalFavorites {
         assert_eq!(db.record_local_skip(id,"three",7.0,true,true,false).unwrap(),Some(3));
         assert_eq!(db.record_local_skip(id,"four",7.0,true,true,false).unwrap(),Some(4));
         assert_eq!(db.record_local_skip(id,"five",7.0,true,true,false).unwrap(),Some(4));
+    }
+    #[tokio::test] async fn like_wakes_worker_without_waiting_for_poll() {
+        let db=LocalFavorites::test_memory();
+        assert!(db.next().unwrap().is_none());
+        db.like(&track()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_millis(100),db.wake.notified()).await.unwrap();
+        assert_eq!(db.next().unwrap().unwrap().id,"abcdefghijk");
     }
     #[test] fn cancelled_transfer_cannot_be_requeued_without_a_new_like() {
         let db=LocalFavorites::from_connection(Connection::open_in_memory().unwrap()).unwrap();db.like(&track()).unwrap();db.next().unwrap();db.unlike("abcdefghijk").unwrap();assert!(!db.active("abcdefghijk"));db.finish("abcdefghijk",false);assert!(db.next().unwrap().is_none());

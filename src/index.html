@@ -1049,7 +1049,7 @@ async function playSong(t, options = {}) {
     syncNowPlaying();
     document.getElementById('time-display').textContent = 'Resolving on this device...';
     try {
-      const info = await nativeJson('/api/play', { video_id: nativeVideoId(t), ...(options.shared ? {} : {track:t}) });
+      const info = await nativeJson('/api/play', { video_id: nativeVideoId(t), ...(options.shared ? {} : {track:t}), ...(options.downloadedCollection ? {downloaded_collection: options.downloadedCollection.slice(0,500)} : {}) });
       if (attempt !== playbackAttempt) return;
       if (info.title && info.title !== t.title) { t.title = info.title; renderSelection(t); }
       state.stopped = false; state.nativeStage = 'playing'; state.nativeError = '';
@@ -1337,12 +1337,13 @@ function renderGrid(tracks, containerId, showHeart) {
       '<button class="card-heart' + (isLiked ? ' liked' : '') + '" data-action="like" data-track-id="' + escapeHtml(t.id) + '" aria-label="Like song" aria-pressed="' + isLiked + '">' +
       icon('heart') +
       '</button>';
-    card.querySelector('[data-action="play"]').onclick = event => { event.stopPropagation(); playSong(t); };
+    const playCard = () => playSong(t, containerId === 'downloaded-songs' && state.nativePlayback ? {downloadedCollection:tracks} : {});
+    card.querySelector('[data-action="play"]').onclick = event => { event.stopPropagation(); playCard(); };
     card.querySelector('[data-action="queue"]').onclick = event => { event.stopPropagation(); queueAdd(t); };
     card.querySelector('[data-action="like"]').onclick = event => { event.stopPropagation(); toggleLike(t); };
-    card.onclick = () => playSong(t);
+    card.onclick = playCard;
     card.onkeydown = event => {
-      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); playSong(t); }
+      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); playCard(); }
     };
     fragment.appendChild(card);
   });

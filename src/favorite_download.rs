@@ -17,8 +17,12 @@ pub async fn worker(db:Arc<LocalFavorites>,cache:PathBuf) {
     // Only our own incomplete staging files; published songs are never touched.
     if let Ok(entries)=std::fs::read_dir(&root){for entry in entries.flatten(){let path=entry.path();if path.extension().is_some_and(|v|v=="part"){let _=std::fs::remove_file(path);}}}
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let Ok(Some(track))=db.next() else {continue;};
+        let track=match db.next() {
+            Ok(Some(track))=>track,
+            // notify_one retains a permit if a like arrives between next() and
+            // notified(), so no work is lost. Periodic fallback handles DB errors.
+            _=>{tokio::select!{_=db.wake.notified()=>{},_=tokio::time::sleep(Duration::from_secs(2))=>{}};continue;}
+        };
         let path=match temporary_path(&cache,&track.id){Some(path)=>path,None=>{db.finish(&track.id,false);continue;}};
         let result=tokio::time::timeout(Duration::from_secs(15*60),download(&db,&track,&path)).await;
         let success=matches!(result,Ok(Ok(())));

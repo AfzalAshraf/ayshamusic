@@ -40,3 +40,19 @@ modify files, make online requests or bulk download. If the app's data was
 removed and the file lacks usable embedded metadata, the original title cannot
 be recovered offline; the filename-derived title remains until metadata is
 available again. Reinstall/MediaStore permission behavior varies by device.
+
+### Downloaded collection and faster queue wake (Android 2.11.0 candidate)
+
+Playing a card from Downloaded Songs establishes a bounded, in-memory collection.
+On natural end or Next, the explicit user queue and repeat-one keep priority;
+then the collection advances through local files, stops at its end (or wraps with
+repeat-all), and never silently streams a missing collection file. Shuffle uses
+an unvisited set for the current pass. Selecting a song outside this collection
+returns to the usual mix behavior. A queued song can use its usual source policy.
+The collection is not persisted after app restart. Actual device and background
+advancement require validation; no deletion is added.
+
+The favorite download worker wakes as soon as a song is queued instead of waiting
+for its two-second poll; it remains single-worker, bounded, and original quality.
+Network extraction, full transfer, Android publication and existing queued work
+still take time. No claim of instant completion and no parallel range requests.
