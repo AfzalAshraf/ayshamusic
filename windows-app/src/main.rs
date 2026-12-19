@@ -30,11 +30,12 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
         let Ok(runtime)=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {let _=results.send(ResultMessage{kind:"error",result:Err("Could not start Rust backend".into()),http_status:None});return;};
         let generation=std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let provider_blocked=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let challenge_detail=std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         runtime.block_on(async move { while let Some(request)=requests.recv().await {
             use std::sync::atomic::Ordering;
             let changes_playback=request.kind=="play" || request.kind=="local-play" || (request.kind=="control" && request.path=="/api/stop");
             let seq=if changes_playback {generation.fetch_add(1,Ordering::SeqCst)+1} else {generation.load(Ordering::SeqCst)};
-            let generation=generation.clone();let provider_blocked=provider_blocked.clone();let library_db=library_db.clone();
+            let generation=generation.clone();let provider_blocked=provider_blocked.clone();let challenge_detail=challenge_detail.clone();let library_db=library_db.clone();
             let app=app.clone();let results=results.clone();
             tokio::spawn(async move {
                 let kind=request.kind;
@@ -42,7 +43,7 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                 let mut http_status=None;
                 let response=async {
                     if kind=="related" {
-                        if provider_blocked.load(Ordering::SeqCst) {return Err("provider_sign_in_or_bot_challenge".into());}
+                        if provider_blocked.load(Ordering::SeqCst) {return Err(blocked_error(&challenge_detail));}
                         let current=request.body.as_ref().and_then(|v|v.get("current")).cloned().ok_or("mix_invalid_track")?;
                         let history=request.body.as_ref().and_then(|v|v["history"].as_array()).cloned().unwrap_or_default();
                         let seed=current["id"].as_str().ok_or("mix_invalid_track")?.to_owned();
@@ -50,12 +51,12 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                         return Ok(json!({"seed":seed,"track":next,"revision":request.body.as_ref().and_then(|v|v["revision"].as_u64())}));
                     }
                     if kind=="play" {
-                        if provider_blocked.load(Ordering::SeqCst) {return Err("provider_sign_in_or_bot_challenge".into());}
+                        if provider_blocked.load(Ordering::SeqCst) {return Err(blocked_error(&challenge_detail));}
                         let id=request.body.as_ref().and_then(|v|v["video_id"].as_str()).ok_or("invalid_video_id")?;
                         let python=request.body.as_ref().and_then(|v|v["python_path"].as_str()).map(std::path::PathBuf::from);
                         let mode=if python.is_some(){"ytdlp_python_mode"}else{"ytdlp_packaged_mode"};
                         let choice=downloader::AudioChoice::from_str(request.body.as_ref().and_then(|v|v["audio_choice"].as_str()).unwrap_or("auto")).ok_or("audio_choice_invalid")?;
-                        let input=downloader::fetch_progressive(id,generation.clone(),seq,python,choice,provider_blocked.clone()).await.map_err(|e|format!("{e}, {mode}, {}",choice.code()))?;
+                        let input=downloader::fetch_progressive(id,generation.clone(),seq,python,choice,provider_blocked.clone(),challenge_detail.clone()).await.map_err(|e|format!("{e}, {mode}, {}",choice.code()))?;
                         if let Some(timer)=timer.as_mut(){timer.header();}
                         match input {
                             downloader::Input::Webm(reader,health) => {
@@ -117,6 +118,15 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
         }});
     }).map_err(|_|"Could not start desktop worker".to_owned())?;
     Ok((tx,rx))
+}
+
+// The detail originates from DiagnosticCollector's fixed allowlist, not raw
+// stderr. Preserve it if a successful first transfer set the session stop.
+fn blocked_error(detail:&std::sync::Mutex<Option<String>>)->String {
+    match detail.lock().unwrap().as_deref() {
+        Some(codes)=>format!("provider_sign_in_or_bot_challenge, {codes}"),
+        None=>"provider_sign_in_or_bot_challenge".into(),
+    }
 }
 
 fn online_challenge(error:&str)->bool {
@@ -561,6 +571,15 @@ mod tests {
         assert_eq!(adjacent_index(Some(2),3,true),None);
         assert_eq!(adjacent_index(Some(2),3,false),Some(1));
         assert_eq!(adjacent_index(Some(3),3,false),None);
+    }
+    #[test]
+    fn session_stop_retains_fixed_diagnostic_clues() {
+        let detail=std::sync::Mutex::new(Some("ytdlp_sign_in_or_bot_challenge, ytdlp_challenge_warning_line".to_owned()));
+        let error=blocked_error(&detail);
+        assert!(online_challenge(&error));
+        let report=diagnostics::report(&[diagnostics::event("play",&error,None)],&json!({}));
+        assert!(report.contains("ytdlp_challenge_warning_line"));
+        assert!(online_challenge(&blocked_error(&std::sync::Mutex::new(None))));
     }
     #[test]
     fn challenge_is_terminal_but_format_error_is_not_challenge() {

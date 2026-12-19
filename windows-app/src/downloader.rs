@@ -96,7 +96,7 @@ fn bundled_executable(name:&str,error:&'static str)->Result<PathBuf,&'static str
 }
 
 pub enum Input { Webm(crate::progressive_buffer::ProgressiveReader,Arc<std::sync::Mutex<Option<String>>>), Mp4(crate::progressive_buffer::ProgressiveReader,Arc<std::sync::Mutex<Option<String>>>) }
-pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>,choice:AudioChoice,provider_blocked:Arc<AtomicBool>)->Result<Input,String> {
+pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>,choice:AudioChoice,provider_blocked:Arc<AtomicBool>,challenge_detail:Arc<std::sync::Mutex<Option<String>>>)->Result<Input,String> {
     if !valid_id(id){return Err("invalid_video_id".into());}
     let exe=match python.as_ref() {Some(path) if path.is_file()=>path.clone(), Some(_)=>return Err("ytdlp_python_missing".into()),None=>bundled_executable("yt-dlp.exe","ytdlp_missing").map_err(str::to_owned)?};
     let runtime=bundled_executable("deno.exe","ytdlp_js_runtime_missing").map_err(str::to_owned)?;
@@ -143,7 +143,10 @@ pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,py
             }
             let status=child.wait().await.map_err(|_|"ytdlp_fetch_failed".to_owned())?;
             let diagnostics=err_task.await.unwrap_or_default();
-            if diagnostics.contains("ytdlp_sign_in_or_bot_challenge") {provider_blocked.store(true,Ordering::SeqCst);}
+            if diagnostics.contains("ytdlp_sign_in_or_bot_challenge") {
+                *challenge_detail.lock().unwrap()=Some(diagnostics.clone());
+                provider_blocked.store(true,Ordering::SeqCst);
+            }
             if !status.success(){return Err(diagnostics);}
             if ready.is_some(){return Err("downloaded_audio_invalid".into());}
             Ok(())

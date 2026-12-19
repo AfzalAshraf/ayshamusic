@@ -123,3 +123,20 @@ stage proxies on Windows, not Android, p50/p95, first rendered sound, network
 shaping, or a speed improvement. Further M0–M5 work remains planned; a genuine
 provider challenge must still stop the session. Offline tests/build do not
 validate actual device timing.
+
+## Challenge classification follow-up (Android 2.11.1 / Windows 0.19.3)
+
+Offline investigation: Android's single VisionOS response parser returns the
+same terminal challenge category for either LOGIN_REQUIRED or matching wording
+anywhere in playabilityStatus. That distinction was lost in the prior message;
+it does not prove the response on the user's phone was a false positive.
+Android now reports fixed, non-identifying status/clue codes while retaining the
+same terminal decision and source policy. No provider requests, retries,
+identity rotation, credentials or raw metadata are added.
+
+Windows previously discarded the fixed yt-dlp clue categories when a first
+transfer completed successfully but stderr had already triggered the session
+stop; the next attempt therefore reported only a generic block. It now retains
+those allowlisted codes in memory for the subsequent error report. Genuine and
+possible challenges still stop the session. These changes improve diagnosis, not
+provider availability; neither platform is certified fixed on a user's device.

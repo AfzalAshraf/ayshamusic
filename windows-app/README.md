@@ -103,3 +103,9 @@ successful sample. It retains only the latest result in memory, does not add
 song information to reports or transmit timing, and is off by default. This
 instrumentation does not itself make playback faster or fix an unknown provider
 challenge. AAC may wait for full download before player acceptance.
+
+Windows 0.19.3 retains fixed, privacy-filtered challenge clues in memory if the
+first download finishes but its stderr triggered the session stop. A later play
+attempt includes those clues in the error report instead of only the generic
+session-block code. No raw provider text is saved, and the stop policy is
+unchanged. This is a diagnostic improvement, not a proven provider-access fix.

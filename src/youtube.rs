@@ -771,6 +771,21 @@ struct AdaptiveFormat {
     content_length: Option<String>,
 }
 
+/// Fixed diagnostic categories only; never expose the provider's response.
+/// The conservative terminal decision itself is unchanged.
+fn challenge_diagnostic(playability:&Value)->Option<String> {
+    let text=playability.to_string().to_ascii_lowercase();
+    let status=playability["status"].as_str();
+    if status!=Some("LOGIN_REQUIRED") && !terminal_provider_error(&text) {return None;}
+    let status_code=match status {Some("LOGIN_REQUIRED")=>"provider_status_login_required",Some("OK")=>"provider_status_ok",Some(_)=>"provider_status_other",None=>"provider_status_missing"};
+    let mut codes=vec!["provider_sign_in_or_bot_challenge",status_code];
+    if text.contains("not a bot"){codes.push("provider_clue_bot");}
+    if text.contains("captcha"){codes.push("provider_clue_captcha");}
+    if text.contains("sign in") || text.contains("sign-in"){codes.push("provider_clue_sign_in");}
+    if text.contains("login_required"){codes.push("provider_clue_login_required");}
+    Some(codes.join(", "))
+}
+
 /// Parses a raw `player` response into the best audio-only AAC stream.
 pub fn parse_player_json(
     json: &Value,
@@ -779,9 +794,8 @@ pub fn parse_player_json(
 ) -> Result<ResolvedAudio, ResolveError> {
     let playability = &json["playabilityStatus"];
     if client == VISIONOS.name {
-        if playability["status"].as_str() == Some("LOGIN_REQUIRED") ||
-            terminal_provider_error(&playability.to_string()) {
-            return Err(ResolveError::Unplayable("provider_sign_in_or_bot_challenge".into()));
+        if let Some(codes)=challenge_diagnostic(playability) {
+            return Err(ResolveError::Unplayable(codes));
         }
         if playability["status"].as_str() != Some("OK") {
             return Err(ResolveError::Unplayable("provider_content_unavailable".into()));
@@ -918,6 +932,20 @@ mod tests {
         assert_eq!(body["context"]["client"]["visitorData"], "fixture_visitor_only");
         assert_eq!(body["context"]["client"]["userAgent"], VISIONOS.user_agent);
         assert!(body.get("serviceIntegrityDimensions").is_none());
+    }
+
+    #[test] fn challenge_diagnostics_distinguish_fixed_clues_without_provider_text() {
+        for (status,reason,expected) in [
+            ("LOGIN_REQUIRED","PRIVATE","provider_status_login_required"),
+            ("OK","Sign in for PRIVATE","provider_status_ok"),
+            ("ERROR","captcha PRIVATE","provider_clue_captcha"),
+            ("ERROR","Sign in to confirm you are not a bot PRIVATE","provider_clue_bot"),
+        ] {
+            let mut data=visionos_fixture();data["playabilityStatus"]=json!({"status":status,"reason":reason});
+            let error=parse_player_json(&data,"fixture0001",VISIONOS.name).unwrap_err().to_string();
+            assert!(error.contains(expected),"{error}");assert!(terminal_provider_error(&error));assert!(!error.contains("PRIVATE"));
+        }
+        assert!(challenge_diagnostic(&json!({"status":"OK"})).is_none());
     }
 
     #[test] fn candidate_exact_id_denials_and_unsupported_sources_are_rejected() {

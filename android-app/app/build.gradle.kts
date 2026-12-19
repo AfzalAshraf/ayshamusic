@@ -18,8 +18,8 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 34
-        versionName = "2.11.0"
+        versionCode = 35
+        versionName = "2.11.1"
         // CRITICAL: Only arm64-v8a for minimal APK size
         ndk {
             abiFilters += if (emulatorTests) "x86_64" else "arm64-v8a"
