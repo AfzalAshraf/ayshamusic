@@ -140,3 +140,15 @@ stop; the next attempt therefore reported only a generic block. It now retains
 those allowlisted codes in memory for the subsequent error report. Genuine and
 possible challenges still stop the session. These changes improve diagnosis, not
 provider availability; neither platform is certified fixed on a user's device.
+
+## Android acquisition concurrency (2.11.2 candidate)
+
+Playback, mix and a liked-song download could start concurrently before the
+visitor cache was initialized. Previously each could independently fetch and
+persist it, and whichever finished first became the in-memory value. The Rust
+initializer now shares a single in-flight initialization. It preserves the same
+cached identity, source/profile, error handling, and terminal challenge policy;
+it does not retry a refusal or bypass access controls. An offline concurrency
+fixture checks one initializer for simultaneous callers. This avoids redundant
+initialization work but does not prove faster playback or fix the observed
+provider challenge. Actual online behavior and speed remain unverified.

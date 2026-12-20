@@ -64,19 +64,22 @@ fn cache_manager() -> Option<Arc<TelegramCacheManager>> { TG_CACHE.get().cloned(
 /// Shared HTTP client for YouTube resolution and media streaming.
 static HTTP_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 /// Visitor identity for InnerTube, cached for the process and on disk.
-static VISITOR: OnceLock<youtube::Visitor> = OnceLock::new();
+static VISITOR: tokio::sync::OnceCell<youtube::Visitor> = tokio::sync::OnceCell::const_new();
 
 /// `filesDir/yt_visitor.json` - survives app restarts once fetched.
 fn visitor_cache_path() -> Option<std::path::PathBuf> {
     paths().map(|(files, _)| std::path::Path::new(files).join("yt_visitor.json"))
 }
 
+// Concurrent playback, mix and favorite jobs must share the same in-flight
+// initialization, not independently issue visitor requests and race to persist.
+// This preserves the existing single identity and cached failure semantics.
+async fn visitor_once<F,Fut>(cell:&tokio::sync::OnceCell<youtube::Visitor>,init:F)->&youtube::Visitor
+where F:FnOnce()->Fut,Fut:std::future::Future<Output=youtube::Visitor> {
+    cell.get_or_init(init).await
+}
 async fn visitor(client: &reqwest::Client) -> &'static youtube::Visitor {
-    if let Some(cached) = VISITOR.get() {
-        return cached;
-    }
-    let fetched = youtube::ensure_visitor(client, visitor_cache_path().as_deref()).await;
-    VISITOR.get_or_init(|| fetched)
+    visitor_once(&VISITOR,|| async {youtube::ensure_visitor(client,visitor_cache_path().as_deref()).await}).await
 }
 
 /// Only `/api/play` may open the audio device. Read/control endpoints must
@@ -1378,6 +1381,21 @@ mod api_tests {
         assert_eq!(body["max_per_window"], 18);
         assert_eq!(body["queued_tracks"], 0);
         assert_eq!(body["cooldown_seconds_left"], 0);
+    }
+
+    #[tokio::test]
+    async fn simultaneous_visitor_initialization_is_single_flight_offline() {
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        let cell=tokio::sync::OnceCell::new();
+        let calls=AtomicUsize::new(0);
+        let init=|| async {
+            calls.fetch_add(1,Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            youtube::Visitor{value:"offline_fixture_only".into(),source:youtube::VisitorSource::Disk}
+        };
+        let (a,b,c)=tokio::join!(visitor_once(&cell,init),visitor_once(&cell,init),visitor_once(&cell,init));
+        assert_eq!(calls.load(Ordering::SeqCst),1);
+        assert_eq!(a,b);assert_eq!(b,c);
     }
 
     #[tokio::test]
