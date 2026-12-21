@@ -152,3 +152,20 @@ it does not retry a refusal or bypass access controls. An offline concurrency
 fixture checks one initializer for simultaneous callers. This avoids redundant
 initialization work but does not prove faster playback or fix the observed
 provider challenge. Actual online behavior and speed remain unverified.
+
+## Parallel-range offline fixture (not yet integrated)
+
+User selected options for both saved downloads and streaming. The new Rust-only
+local HTTP fixture tests 1, 4, 8 and 16 concurrent range workers, fetching the
+first block before scheduling later blocks, ordered reassembly, exact 206 and
+Content-Range, consistent synthetic strong ETag and complete lengths. It rejects
+ignored ranges, wrong ranges, changed validators and truncated data. Dropping
+its task set on an error cancels other fixture tasks. This is test-only, not a
+production downloader or user-facing setting; it does not contact a provider.
+
+Remaining gates: bounded streamed-body reads, validator capability negotiation
+and safe redirects for real responses, playback-priority scheduling and seek,
+resource limits/deadlines, Android/Windows integration, error/cancel lifecycle,
+repeatable performance measurement and UI settings. Do not enable parallel live
+requests on a provider merely to get around its rate limits, sign-in or checks.
+Current playback/download behavior and access restrictions remain unchanged.
