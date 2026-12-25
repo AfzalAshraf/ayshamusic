@@ -18,6 +18,7 @@ mod favorite_download;
 mod shared_link;
 mod listening;
 mod range_media;
+mod parallel_transfer;
 #[cfg(test)] mod parallel_range_fixture;
 mod pcm_stream;
 mod audio_engine;

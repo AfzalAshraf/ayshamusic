@@ -169,3 +169,16 @@ resource limits/deadlines, Android/Windows integration, error/cancel lifecycle,
 repeatable performance measurement and UI settings. Do not enable parallel live
 requests on a provider merely to get around its rate limits, sign-in or checks.
 Current playback/download behavior and access restrictions remain unchanged.
+
+## Independent Rust transfer core (not yet connected)
+
+The user proposed Ghost Downloader 3. Its public README describes chunked
+transfers; it is a Python GPL-3.0 project, and no source code is copied or
+linked. Aysha now has an independent Rust test-stage ordered transfer core:
+it validates 206, exact ranges, strong matching ETag and identity encoding;
+limits streamed response size, workers (16), in-flight/reorder window and
+transfer size; writes the initial block first; and aborts outstanding tasks on
+failure/drop. Fixture tests exercise this same core. It is not connected to any
+app or provider; no selection UI, speed claim, resume, validated redirect policy,
+platform cancellation integration or production deployment is included yet.
+A valid strong ETag and source approval are mandatory, not assumed.
