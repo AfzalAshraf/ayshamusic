@@ -1426,3 +1426,12 @@ test('downloaded selection passes its bounded collection to native playback', as
   assert.equal(body.downloaded_collection.length,1);
   assert.equal(body.downloaded_collection[0].id,song.id);
 });
+
+test('download connection setting sends only the selected numeric mode', async () => {
+  const h=harness();
+  h.context.fetch=async (url,opts)=>{h.calls.push({url,opts});return {ok:true,json:async()=>({connections:4})};};
+  await h.context.setDownloadConnections('4');
+  const req=h.calls.find(x=>x.url==='/api/download_connections');
+  assert.deepEqual(JSON.parse(req.opts.body),{connections:4});
+  assert.equal(h.element('download-connections').value,'4');
+});

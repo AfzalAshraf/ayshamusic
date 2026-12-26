@@ -131,6 +131,7 @@ pub fn routes() -> Router<crate::SharedCache> {
         .route("/api/queue_clear", post(queue_clear))
         .route("/api/liked", get(liked))
         .route("/api/local_downloads", get(local_downloads))
+        .route("/api/download_connections", get(get_download_connections).post(set_download_connections))
         .route("/api/local_music", get(local_music))
         .route("/api/local_downloads/retry", post(retry_local_downloads))
         .route("/api/like", post(like))
@@ -274,6 +275,18 @@ async fn local_music(Extension(state):Extension<Phone>)->(StatusCode,Json<Value>
 }
 async fn local_downloads(Extension(state):Extension<Phone>)->(StatusCode,Json<Value>) {
     match state.local_favorites.as_ref().and_then(|d|d.status().ok()) {Some(v)=>(StatusCode::OK,Json(v)),None=>error(StatusCode::SERVICE_UNAVAILABLE,"Local downloads unavailable")}
+}
+#[derive(Deserialize)]
+struct DownloadConnections { connections:usize }
+async fn get_download_connections(Extension(state):Extension<Phone>)->(StatusCode,Json<Value>) {
+    match state.local_favorites.as_ref() {Some(db)=>(StatusCode::OK,Json(json!({"connections":db.connections()}))),None=>error(StatusCode::SERVICE_UNAVAILABLE,"Local downloads unavailable")}
+}
+async fn set_download_connections(Extension(state):Extension<Phone>,Json(value):Json<DownloadConnections>)->(StatusCode,Json<Value>) {
+    match state.local_favorites.as_ref() {
+        Some(db) if db.set_connections(value.connections)=>(StatusCode::OK,Json(json!({"connections":db.connections()}))),
+        Some(_)=>error(StatusCode::BAD_REQUEST,"Choose 1, 4, 8 or 16 connections"),
+        None=>error(StatusCode::SERVICE_UNAVAILABLE,"Local downloads unavailable"),
+    }
 }
 async fn retry_local_downloads(Extension(state):Extension<Phone>)->(StatusCode,Json<Value>) {
     match state.local_favorites.as_ref().and_then(|d|d.retry().ok()) {Some(n)=>(StatusCode::OK,Json(json!({"retried":n}))),None=>error(StatusCode::SERVICE_UNAVAILABLE,"Local downloads unavailable")}

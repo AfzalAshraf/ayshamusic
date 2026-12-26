@@ -4,13 +4,19 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json,Value};
 use std::{path::Path, sync::Mutex};
 
-pub struct LocalFavorites { db:Mutex<Connection>, pub(crate) wake:tokio::sync::Notify }
+pub struct LocalFavorites { db:Mutex<Connection>, pub(crate) wake:tokio::sync::Notify, connections:std::sync::atomic::AtomicUsize }
 impl LocalFavorites {
     pub fn open(path: &Path)->rusqlite::Result<Self> {Self::from_connection(Connection::open(path)?)}
     #[cfg(test)] pub fn test_memory()->Self {Self::from_connection(Connection::open_in_memory().unwrap()).unwrap()}
     fn from_connection(db:Connection)->rusqlite::Result<Self> {
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS skip_delete_counts (id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_session TEXT NOT NULL); CREATE TABLE IF NOT EXISTS favorites (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, favorite INTEGER NOT NULL, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, total INTEGER, error TEXT); UPDATE favorites SET status='queued', bytes=0, total=NULL WHERE favorite=1 AND status='downloading';")?;
-        Ok(Self{db:Mutex::new(db),wake:tokio::sync::Notify::new()})
+        Ok(Self{db:Mutex::new(db),wake:tokio::sync::Notify::new(),connections:std::sync::atomic::AtomicUsize::new(1)})
+    }
+    /// Session-only and opt-in: 1 preserves the existing sequential downloader.
+    pub fn connections(&self)->usize {self.connections.load(std::sync::atomic::Ordering::Relaxed)}
+    pub fn set_connections(&self,n:usize)->bool {
+        if ![1,4,8,16].contains(&n){return false;}
+        self.connections.store(n,std::sync::atomic::Ordering::Relaxed);true
     }
     /// Record one validated manual skip for a local playback session. This is
     /// an offline foundation only; no deletion or playback event is wired yet.
@@ -88,6 +94,11 @@ impl LocalFavorites {
         assert_eq!(db.record_local_skip(id,"three",7.0,true,true,false).unwrap(),Some(3));
         assert_eq!(db.record_local_skip(id,"four",7.0,true,true,false).unwrap(),Some(4));
         assert_eq!(db.record_local_skip(id,"five",7.0,true,true,false).unwrap(),Some(4));
+    }
+    #[test] fn connection_modes_are_opt_in_and_bounded() {
+        let db=LocalFavorites::test_memory();assert_eq!(db.connections(),1);
+        for n in [4,8,16,1] {assert!(db.set_connections(n));assert_eq!(db.connections(),n);}
+        for n in [0,2,17,usize::MAX] {assert!(!db.set_connections(n));assert_eq!(db.connections(),1);}
     }
     #[tokio::test] async fn like_wakes_worker_without_waiting_for_poll() {
         let db=LocalFavorites::test_memory();

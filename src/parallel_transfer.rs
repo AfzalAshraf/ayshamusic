@@ -1,12 +1,13 @@
 //! Bounded, ordered HTTP range transfer for controlled-source evaluation.
-//! Not yet connected to playback or favorite downloads. Caller must enforce
+//! Caller must enforce
 //! source authorization, URL/redirect policy and client timeouts.
 use futures_util::StreamExt;
 use reqwest::{header, Client, StatusCode};
 use std::collections::BTreeMap;
 use tokio::{io::{AsyncWrite,AsyncWriteExt}, task::JoinSet};
 
-const CHUNK:usize=64*1024;
+const FIRST:usize=64*1024;
+const CHUNK:usize=1024*1024;
 const MAX_TOTAL:usize=64*1024*1024;
 const MAX_WORKERS:usize=16;
 
@@ -45,7 +46,7 @@ async fn part(client:&Client,url:&str,start:usize,end:usize,total:usize,validato
 #[allow(dead_code)]
 pub async fn transfer<W:AsyncWrite+Unpin>(client:&Client,url:&str,total:usize,workers:usize,output:&mut W)->Result<(),TransferError> {
     if total==0 || total>MAX_TOTAL || !(1..=MAX_WORKERS).contains(&workers) {return Err(TransferError::Bounds);}
-    let first_end=(CHUNK-1).min(total-1);
+    let first_end=(FIRST-1).min(total-1);
     let (first,tag)=part(client,url,0,first_end,total,None).await?;
     output.write_all(&first).await.map_err(|_|TransferError::Write)?;
     let mut next=first_end+1;let mut written=next;

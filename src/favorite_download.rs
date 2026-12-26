@@ -1,7 +1,8 @@
 //! One sequential favorite download worker; no provider retry or identity rotation.
 use crate::{android_catalog::Track, local_favorites::LocalFavorites};
 use std::{io, path::{Path,PathBuf}, sync::Arc, time::Duration};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt,AsyncWrite,AsyncWriteExt};
+use std::{pin::Pin,task::{Context,Poll}};
 use futures_util::StreamExt;
 const MAX_BYTES:u64=64*1024*1024;
 
@@ -38,10 +39,22 @@ async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<(
     let audio=crate::resolve_default(http,&track.id,visitor.attached().then_some(visitor.value.as_str())).await.map_err(|_|io::Error::other("source unavailable"))?;
     if audio.content_length.is_some_and(|n|n==0 || n>MAX_BYTES){return Err(io::Error::other("size limit"));}
     if !db.active(&track.id){return Err(io::Error::other("cancelled"));}
-    let client=crate::media_client().ok_or_else(||io::Error::other("unavailable"))?;
-    let response=client.get(&audio.url).header(reqwest::header::USER_AGENT,audio.user_agent()).send().await.map_err(|_|io::Error::other("download failed"))?;
-    if !response.status().is_success() || response.content_length().is_some_and(|n|n>MAX_BYTES) {return Err(io::Error::other("download rejected"));}
-    save_response(db,&track.id,path,response,audio.content_length).await?;
+    let connections=db.connections();
+    if connections==1 {
+        let client=crate::media_client().ok_or_else(||io::Error::other("unavailable"))?;
+        let response=client.get(&audio.url).header(reqwest::header::USER_AGENT,audio.user_agent()).send().await.map_err(|_|io::Error::other("download failed"))?;
+        if !response.status().is_success() || response.content_length().is_some_and(|n|n>MAX_BYTES) {return Err(io::Error::other("download rejected"));}
+        save_response(db,&track.id,path,response,audio.content_length).await?;
+    } else {
+        // No redirect following or retries: a refusal, missing strong ETag,
+        // unknown length or unsupported range ends this explicit attempt.
+        if !crate::youtube::is_allowed_media_url(&audio.url){return Err(io::Error::other("source rejected"));}
+        let total=audio.content_length.filter(|n|*n>0 && *n<=MAX_BYTES).ok_or_else(||io::Error::other("range length unavailable"))?;
+        let mut headers=reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::USER_AGENT,reqwest::header::HeaderValue::from_static(audio.user_agent()));
+        let client=reqwest::Client::builder().default_headers(headers).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|io::Error::other("unavailable"))?;
+        save_parallel(db,&track.id,path,&client,&audio.url,total,connections).await?;
+    }
     if !db.active(&track.id){return Err(io::Error::other("cancelled"));}
     let path=path.to_owned();let item=track.clone();
     let published=tokio::task::spawn_blocking(move || {
@@ -49,6 +62,37 @@ async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<(
         #[cfg(not(target_os="android"))] {let _=(path,item);false}
     }).await.unwrap_or(false);
     if !published{return Err(io::Error::other("publish failed"));}Ok(())
+}
+struct ProgressWriter<'a> {file:tokio::fs::File,db:&'a LocalFavorites,id:&'a str,written:u64,reported:u64,total:u64}
+impl AsyncWrite for ProgressWriter<'_> {
+    fn poll_write(mut self:Pin<&mut Self>,cx:&mut Context<'_>,buf:&[u8])->Poll<io::Result<usize>> {
+        if !self.db.active(self.id) {return Poll::Ready(Err(io::Error::other("cancelled")));}
+        match Pin::new(&mut self.file).poll_write(cx,buf) {
+            Poll::Ready(Ok(n))=>{self.written+=n as u64;if self.written-self.reported>=256*1024 {self.db.progress(self.id,self.written,Some(self.total));self.reported=self.written;}Poll::Ready(Ok(n))},
+            other=>other,
+        }
+    }
+    fn poll_flush(mut self:Pin<&mut Self>,cx:&mut Context<'_>)->Poll<io::Result<()>> {Pin::new(&mut self.file).poll_flush(cx)}
+    fn poll_shutdown(mut self:Pin<&mut Self>,cx:&mut Context<'_>)->Poll<io::Result<()>> {Pin::new(&mut self.file).poll_shutdown(cx)}
+}
+pub(crate) async fn save_parallel(db:&LocalFavorites,id:&str,path:&Path,client:&reqwest::Client,url:&str,total:u64,workers:usize)->io::Result<()> {
+    if !db.active(id){return Err(io::Error::other("cancelled"));}
+    let file=tokio::fs::File::create(path).await?;
+    let mut writer=ProgressWriter{file,db,id,written:0,reported:0,total};
+    {
+        let transfer=crate::parallel_transfer::transfer(client,url,total as usize,workers,&mut writer);
+        tokio::pin!(transfer);
+        let mut timer=tokio::time::interval(Duration::from_millis(200));
+        loop {tokio::select! {
+            result=&mut transfer=>{result.map_err(|_|io::Error::other("parallel source unavailable"))?;break;},
+            _=timer.tick()=>{if !db.active(id){return Err(io::Error::other("cancelled"));}}
+        }}
+    }
+    if !db.active(id){return Err(io::Error::other("cancelled"));}
+    writer.file.sync_all().await?;drop(writer);
+    let mut file=tokio::fs::File::open(path).await?;let mut header=[0u8;12];file.read_exact(&mut header).await?;
+    if !valid_mp4_header(&header){return Err(io::Error::other("invalid audio"));}
+    db.progress(id,total,Some(total));Ok(())
 }
 async fn save_response(db:&LocalFavorites,id:&str,path:&Path,response:reqwest::Response,expected:Option<u64>)->io::Result<()> {
     let mut file=tokio::fs::File::create(path).await?;let mut stream=response.bytes_stream();let mut count=0u64;let mut last_report=0u64;let mut header=Vec::with_capacity(12);

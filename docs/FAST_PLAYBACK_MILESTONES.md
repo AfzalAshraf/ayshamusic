@@ -182,3 +182,22 @@ failure/drop. Fixture tests exercise this same core. It is not connected to any
 app or provider; no selection UI, speed claim, resume, validated redirect policy,
 platform cancellation integration or production deployment is included yet.
 A valid strong ETag and source approval are mandatory, not assumed.
+
+## Android favorite download integration (2.12.0 candidate)
+
+The independent Rust range core is optionally connected to Android favorite
+file downloads. Settings offers 1 (default sequential), 4, 8 or 16 connections
+for the next download, session only. Parallel mode requires known length, direct
+validated CDN HTTPS URL, exact partial responses and a strong matching ETag;
+redirects, unsupported sources, refusals and invalid ranges fail without retry
+or fallback. The temporary file is published only after complete ordered bytes,
+MP4 header validation and active-favorite checks. Unliking cancels the worker;
+progress is reported in ordered bytes. No live-provider performance or support
+has been established. The multi-connection mode is experimental and may use
+more requests/data; it does not address a sign-in challenge. Switching back to
+1 changes future downloads only.
+
+Android streaming, Windows streaming/downloading and automatic connection
+selection remain **unimplemented**. Do not claim the shared core is integrated
+there; Windows continues using its packaged yt-dlp pipeline. The separate
+streaming and platform gates above still apply.

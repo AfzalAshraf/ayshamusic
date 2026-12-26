@@ -314,7 +314,7 @@ button{border:0}svg.app-icon{width:22px;height:22px;fill:none;stroke:currentColo
         <div id="tg-sync-list"><p class="sync-note">Your queue will appear here.</p></div>
         <p id="tg-sync-feedback" class="sync-note" role="status"></p>
       </article>
-      <article id="local-downloads-card" class="settings-card" hidden aria-labelledby="local-downloads-heading"><h3 id="local-downloads-heading">Favorite downloads</h3><p>Favorited songs download without re-encoding to Music / Aysha Music. This uses extra mobile data and storage. Quality is the best direct AAC the source offers, not a guarantee of original master quality.</p><p id="local-downloads-summary" role="status">Checking downloads…</p><div id="local-downloads-list"></div><div class="tg-actions"><button class="chip" onclick="retryLocalDownloads()">Retry failed downloads</button><button id="storage-settings" class="chip" onclick="nativeAppAction('storage-settings')" hidden>Storage permission</button></div><small>Downloads run while the app process is active. Removing a favorite never deletes a song already saved to your phone.</small></article>
+      <article id="local-downloads-card" class="settings-card" hidden aria-labelledby="local-downloads-heading"><h3 id="local-downloads-heading">Favorite downloads</h3><p>Favorited songs download without re-encoding to Music / Aysha Music. This uses extra mobile data and storage. Quality is the best direct AAC the source offers, not a guarantee of original master quality.</p><label for="download-connections">Connections for new downloads</label> <select id="download-connections" onchange="setDownloadConnections(this.value)"><option value="1">1 · standard</option><option value="4">4 · experimental</option><option value="8">8 · experimental</option><option value="16">16 · experimental</option></select><p class="sync-note" id="download-connections-status">Parallel mode requires a compatible source; it can fail rather than retry. Changes apply to the next download and reset when the app restarts. Streaming is unchanged.</p><p id="local-downloads-summary" role="status">Checking downloads…</p><div id="local-downloads-list"></div><div class="tg-actions"><button class="chip" onclick="retryLocalDownloads()">Retry failed downloads</button><button id="storage-settings" class="chip" onclick="nativeAppAction('storage-settings')" hidden>Storage permission</button></div><small>Downloads run while the app process is active. Removing a favorite never deletes a song already saved to your phone.</small></article>
       <article class="settings-card theme-card"><h3>Make it yours</h3><p>Choose your palette. Music and account settings stay unchanged.</p><div class="tg-actions" role="group" aria-label="Color theme"><button id="theme-crimson" class="chip" aria-pressed="true" onclick="setColorTheme('crimson')">Crimson</button><button id="theme-charcoal" class="chip" aria-pressed="false" onclick="setColorTheme('charcoal')">Charcoal</button><button id="theme-aurora" class="chip" aria-pressed="false" onclick="setColorTheme('aurora')">Aurora Glass</button></div></article>
       <p id="android-output-note" class="section-subtitle" hidden>Speaker and headphone output are managed by Android sound settings.</p>
       <article class="settings-card" aria-labelledby="app-icon-heading"><h3 id="app-icon-heading">Your Aysha icon</h3><p>Pick from Classic Silver, Rose Gold, Velvet, Cute Rose, Racing Red, Ivory, Butterflies, or Embossed Red.</p><p id="app-icon-current">Available in the Android app.</p><button id="choose-app-icon" class="chip" onclick="nativeAppAction('icons')" disabled>Choose app icon</button><small>Your music, Telegram session and settings stay unchanged. Some launchers refresh slowly.</small></article>
@@ -840,6 +840,7 @@ function renderNativeAppSettings(value) {
   document.getElementById('telegram-saved-section').hidden=false;
   if(currentTab==='library') {loadDownloadedSongs();loadTelegramSaved();}
   refreshLocalDownloads();
+  loadDownloadConnections();
 }
 
 let themeRevision=0;
@@ -873,6 +874,15 @@ if (state.nativePlayback) {
       saveNativeTheme(current);
     }
   }).catch(()=>{});
+}
+async function loadDownloadConnections() {
+  try {const result=await api('GET','/api/download_connections');if([1,4,8,16].includes(result.connections))document.getElementById('download-connections').value=String(result.connections);}catch(_){}
+}
+async function setDownloadConnections(value) {
+  const input=document.getElementById('download-connections');input.disabled=true;
+  try {const result=await nativeJson('/api/download_connections',{connections:Number(value)});input.value=String(result.connections);document.getElementById('download-connections-status').textContent='Applies to the next favorite download, for this session only. Parallel mode requires a compatible source; streaming is unchanged.';}
+  catch(_){document.getElementById('download-connections-status').textContent='Could not change the setting.';await loadDownloadConnections();}
+  finally{input.disabled=false;}
 }
 let localDownloadsBusy=false;
 async function refreshLocalDownloads() {
