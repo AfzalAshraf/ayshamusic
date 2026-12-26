@@ -1435,3 +1435,22 @@ test('download connection setting sends only the selected numeric mode', async (
   assert.deepEqual(JSON.parse(req.opts.body),{connections:4});
   assert.equal(h.element('download-connections').value,'4');
 });
+
+test('provider challenge is understandable and retains only fixed diagnostic clues', () => {
+  const h=harness();
+  const msg=h.context.playbackMessage('all clients failed: provider_sign_in_or_bot_challenge, provider_status_login_required, provider_clue_bot PRIVATE_URL');
+  assert.match(msg,/provider requested sign-in or a bot check/);
+  assert.match(msg,/Downloaded songs can still play/);
+  assert.match(msg,/provider_status_login_required/);
+  assert.match(msg,/provider_clue_bot/);
+  assert.doesNotMatch(msg,/PRIVATE_URL|all clients failed/);
+  assert.equal(h.context.playbackMessage('media_range_http_403'),'media_range_http_403');
+});
+
+test('ended player shows the downloaded collection end notice', async () => {
+  const h=harness();
+  vm.runInContext("state.nativePlayback=true; state.playMode='native'",h.context);
+  h.context.fetch=async()=>({ok:true,json:async()=>({state:'ended',position_secs:0,autoplay_error:'End of downloaded songs.'})});
+  await h.context.pollStatus();
+  assert.equal(h.element('time-display').textContent,'End of downloaded songs.');
+});

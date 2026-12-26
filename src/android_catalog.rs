@@ -384,7 +384,10 @@ async fn navigate_checked(state:Phone,previous:bool,expected:Option<u64>)->(Stat
         track=state.mix.lock().unwrap().choose_personalized(&current,&history,&liked,&preferences,modes.shuffle,entropy);
     }
     let Some(track) = track else {
-        if downloaded && !previous && expected.is_some() {return (StatusCode::OK,Json(json!({"status":"ended"})));}
+        if downloaded && !previous && expected.is_some() {
+            *state.autoplay_error.lock().unwrap()=Some("End of downloaded songs.".into());
+            return (StatusCode::OK,Json(json!({"status":"ended"})));
+        }
         return error(StatusCode::CONFLICT, if previous { "No previous track" } else if downloaded {"End of downloaded songs"} else { "No fresh songs left in this mix. Choose another song to start a new mix." });
     };
     if navigation_ticket!=*crate::PLAY_TICKET.lock().unwrap() {

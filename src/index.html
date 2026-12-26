@@ -1040,6 +1040,16 @@ async function confirmSharedVideo() {
   await playSong({id,title:'Shared YouTube song',artist:'',url:'https://www.youtube.com/watch?v='+id,thumbnail:'https://img.youtube.com/vi/'+id+'/hqdefault.jpg'},{shared:true});
   openNowPlaying();
 }
+// Keep raw fixed diagnostic codes in state for support, but make the visible
+// message understandable. This does not alter source selection or retry it.
+function playbackMessage(raw) {
+  const text=String(raw || '');
+  if (text.includes('provider_sign_in_or_bot_challenge')) {
+    const codes=['provider_status_login_required','provider_status_ok','provider_status_other','provider_status_missing','provider_clue_bot','provider_clue_captcha','provider_clue_sign_in','provider_clue_login_required'].filter(code=>text.includes(code));
+    return 'The online provider requested sign-in or a bot check. Downloaded songs can still play.'+(codes.length?' ('+codes.join(', ')+')':'');
+  }
+  return text;
+}
 async function playSong(t, options = {}) {
   const attempt = ++playbackAttempt;
   renderSelection(t);
@@ -1070,7 +1080,7 @@ async function playSong(t, options = {}) {
       state.stopped = true;
       setPlayingState(false);
       state.nativeStage = 'error'; state.nativeError = error.message.slice(0, 300);
-      document.getElementById('time-display').textContent = state.nativeError;
+      document.getElementById('time-display').textContent = playbackMessage(state.nativeError);
       syncNowPlaying();
     } finally {
       if (attempt === playbackAttempt) state.nativeStarting = false;
@@ -1233,7 +1243,7 @@ async function navigateTrack(direction) {
       await playSong(result.track, { notifyServer: false, mode: result.mode });
     }
   } catch (error) {
-    document.getElementById('time-display').textContent = error.message;
+    document.getElementById('time-display').textContent = playbackMessage(error.message);
   } finally {
     navigationBusy = false;
   }
@@ -2019,7 +2029,7 @@ function syncNowPlaying() {
   if (!seeking) document.getElementById('full-progress').style.width = Number.isFinite(duration) && duration > 0 ? Math.min(100, position / duration * 100) + '%' : '0%';
   document.getElementById('full-volume').value = state.volume;
   document.getElementById('full-error').hidden = !state.nativeError;
-  document.getElementById('full-error').textContent = state.nativeError;
+  document.getElementById('full-error').textContent = playbackMessage(state.nativeError);
 }
 
 function openNowPlaying() {
@@ -2096,7 +2106,7 @@ async function pollStatus() {
       if (player.error) {
         state.nativeError = String(player.error).slice(0, 300);
         state.stopped = true; setPlayingState(false);
-        document.getElementById('time-display').textContent = state.nativeError;
+        document.getElementById('time-display').textContent = playbackMessage(state.nativeError);
         syncNowPlaying(); return;
       }
       state.nativeError = '';

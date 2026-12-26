@@ -201,3 +201,14 @@ Android streaming, Windows streaming/downloading and automatic connection
 selection remain **unimplemented**. Do not claim the shared core is integrated
 there; Windows continues using its packaged yt-dlp pipeline. The separate
 streaming and platform gates above still apply.
+
+## Android player clarity and offline end handling (2.12.1 candidate)
+
+The provider-challenge screen now explains the online restriction in plain
+language while retaining only recognized fixed diagnostic codes in the visible
+message; it does not change the provider decision. Finishing a downloaded-song
+collection now reports its end instead of indefinitely displaying "Loading your
+next song". A new successfully selected song clears any stale end notice.
+Frontend contract tests cover the visible states. This is not a provider-access
+fix, performance claim, or physical-device certification; all existing saved
+files, Media3 playback, source policy and Android package remain unchanged.

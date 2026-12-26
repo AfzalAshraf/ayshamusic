@@ -542,6 +542,7 @@ async fn play(Extension(phone): Extension<android_catalog::Phone>, Json(body): J
         let title=result.1.0["title"].as_str().map(str::to_owned);
         let track=supplied.filter(|t|t.id==id).and_then(|t|t.normalized().ok()).unwrap_or_else(||android_catalog::Track::from_id(&id,title));
         {let mut library=phone.library.lock().unwrap();library.set_downloaded(collection.clone(),&track.id);library.selected(&track);library.remember(track.clone());}
+        *phone.autoplay_error.lock().unwrap()=None;
         if collection.is_none(){android_catalog::start_mix(phone.clone(), &track.id);}
         phone.listening.lock().unwrap().flush();
     }
