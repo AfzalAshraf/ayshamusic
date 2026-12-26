@@ -35,7 +35,7 @@ test('startup waits for the on-phone API and retains external-server independenc
   assert.match(activity, /MediaApi.verifyBackend\(\)/);
   assert.match(activity, /for \(attempt in 1\.\.30\)/);
   assert.doesNotMatch(activity, /192\.168\.|vercel\.app|e2b\.app/);
-  assert.match(read('android-app/app/build.gradle.kts'), /versionCode = 22/);
+  assert.match(read('android-app/app/build.gradle.kts'), /versionCode = 38/);
 });
 
 
@@ -184,10 +184,13 @@ test('shared links are ID-only and handed to the verified local page, not loaded
   const manifest=read('android-app/app/src/main/AndroidManifest.xml');
   assert.match(manifest,/android.intent.action.SEND/);assert.match(manifest,/android:mimeType="text\/plain"/);
   const activity=read('android-app/app/src/main/java/com/afzal/ayshamusic/MainActivity.kt');
-  assert.match(activity,/SharedYoutubeLink.videoId/);assert.match(activity,/JSONObject.quote\(id\)/);
+  assert.match(activity,/RustBridge.sharedVideoId/);assert.match(activity,/JSONObject.quote\(id\)/);
   assert.match(activity,/if \(!localPageReady \|\| !MediaApi.isBackendVerified\(\)\) return/);
   assert.doesNotMatch(activity,/request.grant\(request.resources\)/);
-  assert.doesNotMatch(manifest,/READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|MEDIA_CONTENT_CONTROL/);
+  assert.doesNotMatch(manifest,/MEDIA_CONTENT_CONTROL/);
+  assert.match(manifest,/READ_MEDIA_AUDIO/);
+  assert.match(manifest,/READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/);
+  assert.match(manifest,/WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/);
   const storage=read('src/tg_storage.rs');assert.match(storage,/\.document\(uploaded\)/);assert.match(storage,/Attribute::Audio/);assert.match(storage,/song_metadata::filename/);
   assert.match(read('android-app/app/build.gradle.kts'),/Production release requires your release keystore/);
 });
@@ -203,4 +206,14 @@ test('native icon picker remains while automatic updater is removed', () => {
   assert.match(activity, /request\.isForMainFrame && trustedSettingsPage/);
   assert.doesNotMatch(activity, /AppUpdater|install-update|check-update/);
   assert.doesNotMatch(read('src/index.html'), /app-update-heading|check-update|auto-app-update/);
+});
+
+
+test('Android startup surfaces are dark before the local page paints', () => {
+  const activity=read('android-app/app/src/main/java/com/afzal/ayshamusic/MainActivity.kt');
+  const color=activity.indexOf('setBackgroundColor(android.graphics.Color.rgb(3, 3, 3))');
+  assert.ok(color>0 && color<activity.indexOf('setContentView(webView!!)'));
+  assert.match(read('android-app/app/src/main/AndroidManifest.xml'),/@style\/Theme.AyshaMusic.Launcher/);
+  assert.match(read('android-app/app/src/main/res/values/styles.xml'),/android:windowBackground">@color\/black/);
+  assert.match(read('android-app/app/src/main/res/values-v31/styles.xml'),/android:windowSplashScreenBackground">@color\/black/);
 });

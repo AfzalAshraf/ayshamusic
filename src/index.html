@@ -247,6 +247,14 @@ button{border:0}svg.app-icon{width:22px;height:22px;fill:none;stroke:currentColo
       <div class="grid-cards" id="explore-cards"></div>
     </div>
     <div class="tab-page" id="tab-library">
+      <section id="downloaded-section" hidden><div class="section-title">Downloaded Songs</div><p class="section-subtitle" id="downloaded-status" role="status">Checking your music folder…</p><button class="chip" id="music-permission" onclick="nativeAppAction('music-permission')" hidden>Allow music access</button> <button class="chip" onclick="loadDownloadedSongs()">Refresh</button> <button class="chip" onclick="nativeAppAction('storage-settings')">App permissions</button><div class="grid-cards" id="downloaded-songs"></div></section>
+      <section id="telegram-saved-section" hidden aria-labelledby="telegram-saved-heading">
+        <h2 class="section-title" id="telegram-saved-heading">Telegram Saved Songs <span class="liked-count" id="telegram-saved-count">0</span></h2>
+        <p class="section-subtitle" id="telegram-saved-status" role="status">Checking saved songs…</p>
+        <button class="chip" onclick="loadTelegramSaved()">Refresh saved songs</button>
+        <button class="chip" onclick="switchTab('settings'); openTelegramAccount()">Manage Telegram</button>
+        <div class="grid-cards" id="telegram-saved-songs"></div>
+      </section>
       <div class="section-title">Liked Songs <span class="liked-count" id="liked-count">0</span></div>
       <div class="grid-cards" id="full-history"></div>
       <div class="section-title">Queue <span id="queue-count">0</span> <button class="chip" onclick="queueClear()" style="float:right">Clear</button> <span style="color:var(--sub);font-size:11px">auto-plays next</span></div>
@@ -306,6 +314,7 @@ button{border:0}svg.app-icon{width:22px;height:22px;fill:none;stroke:currentColo
         <div id="tg-sync-list"><p class="sync-note">Your queue will appear here.</p></div>
         <p id="tg-sync-feedback" class="sync-note" role="status"></p>
       </article>
+      <article id="local-downloads-card" class="settings-card" hidden aria-labelledby="local-downloads-heading"><h3 id="local-downloads-heading">Favorite downloads</h3><p>Favorited songs download without re-encoding to Music / Aysha Music. This uses extra mobile data and storage. Quality is the best direct AAC the source offers, not a guarantee of original master quality.</p><label for="download-connections">Connections for new downloads</label> <select id="download-connections" onchange="setDownloadConnections(this.value)"><option value="1">1 · standard</option><option value="4">4 · experimental</option><option value="8">8 · experimental</option><option value="16">16 · experimental</option></select><p class="sync-note" id="download-connections-status">Parallel mode requires a compatible source; it can fail rather than retry. Changes apply to the next download and reset when the app restarts. Streaming is unchanged.</p><p id="local-downloads-summary" role="status">Checking downloads…</p><div id="local-downloads-list"></div><div class="tg-actions"><button class="chip" onclick="retryLocalDownloads()">Retry failed downloads</button><button id="storage-settings" class="chip" onclick="nativeAppAction('storage-settings')" hidden>Storage permission</button></div><small>Downloads run while the app process is active. Removing a favorite never deletes a song already saved to your phone.</small></article>
       <article class="settings-card theme-card"><h3>Make it yours</h3><p>Choose your palette. Music and account settings stay unchanged.</p><div class="tg-actions" role="group" aria-label="Color theme"><button id="theme-crimson" class="chip" aria-pressed="true" onclick="setColorTheme('crimson')">Crimson</button><button id="theme-charcoal" class="chip" aria-pressed="false" onclick="setColorTheme('charcoal')">Charcoal</button><button id="theme-aurora" class="chip" aria-pressed="false" onclick="setColorTheme('aurora')">Aurora Glass</button></div></article>
       <p id="android-output-note" class="section-subtitle" hidden>Speaker and headphone output are managed by Android sound settings.</p>
       <article class="settings-card" aria-labelledby="app-icon-heading"><h3 id="app-icon-heading">Your Aysha icon</h3><p>Pick from Classic Silver, Rose Gold, Velvet, Cute Rose, Racing Red, Ivory, Butterflies, or Embossed Red.</p><p id="app-icon-current">Available in the Android app.</p><button id="choose-app-icon" class="chip" onclick="nativeAppAction('icons')" disabled>Choose app icon</button><small>Your music, Telegram session and settings stay unchanged. Some launchers refresh slowly.</small></article>
@@ -817,14 +826,21 @@ async function cancelTelegramSave(id) {
 }
 let nativeAppSettingsReady=false;
 function nativeAppAction(action) {
-  if (!nativeAppSettingsReady || action!=='icons') return;
-  window.location.href='aysha://app/icons';
+  if (!nativeAppSettingsReady || !['icons','storage-settings','music-permission'].includes(action)) return;
+  window.location.href='aysha://app/'+action;
 }
 function renderNativeAppSettings(value) {
   if (!value || typeof value.icon!=='string') return;
   nativeAppSettingsReady=true;
   document.getElementById('app-icon-current').textContent='Current icon: '+value.icon;
   document.getElementById('choose-app-icon').disabled=false;
+  document.getElementById('local-downloads-card').hidden=false;
+  document.getElementById('storage-settings').hidden=!(value.legacyStorage || value.musicPermissionMissing);
+  document.getElementById('downloaded-section').hidden=false;
+  document.getElementById('telegram-saved-section').hidden=false;
+  if(currentTab==='library') {loadDownloadedSongs();loadTelegramSaved();}
+  refreshLocalDownloads();
+  loadDownloadConnections();
 }
 
 let themeRevision=0;
@@ -858,6 +874,35 @@ if (state.nativePlayback) {
       saveNativeTheme(current);
     }
   }).catch(()=>{});
+}
+async function loadDownloadConnections() {
+  try {const result=await api('GET','/api/download_connections');if([1,4,8,16].includes(result.connections))document.getElementById('download-connections').value=String(result.connections);}catch(_){}
+}
+async function setDownloadConnections(value) {
+  const input=document.getElementById('download-connections');input.disabled=true;
+  try {const result=await nativeJson('/api/download_connections',{connections:Number(value)});input.value=String(result.connections);document.getElementById('download-connections-status').textContent='Applies to the next favorite download, for this session only. Parallel mode requires a compatible source; streaming is unchanged.';}
+  catch(_){document.getElementById('download-connections-status').textContent='Could not change the setting.';await loadDownloadConnections();}
+  finally{input.disabled=false;}
+}
+let localDownloadsBusy=false;
+async function refreshLocalDownloads() {
+  if(!state.nativePlayback || localDownloadsBusy)return;
+  localDownloadsBusy=true;
+  try {
+    const result=await api('GET','/api/local_downloads');
+    const items=Array.isArray(result.items)?result.items:[];
+    const saved=items.filter(x=>x.status==='saved').length, queued=items.filter(x=>x.status==='queued'||x.status==='downloading').length, failed=items.filter(x=>x.status==='failed').length;
+    document.getElementById('local-downloads-summary').textContent=`${saved} saved · ${queued} waiting or downloading · ${failed} need attention`;
+    document.getElementById('local-downloads-list').innerHTML=items.filter(x=>x.status!=='saved').slice(0,20).map(x=>{
+      const total=Number(x.total),bytes=Number(x.bytes);const pct=total>0&&Number.isFinite(bytes)?' · '+Math.min(100,Math.floor(bytes/total*100))+'%':'';
+      return '<p class="sync-note">'+escapeHtml(x.title)+' — '+escapeHtml(x.status)+escapeHtml(pct)+(x.status==='failed'?': check storage or source, then retry':'')+'</p>';
+    }).join('');
+  }catch(_){document.getElementById('local-downloads-summary').textContent='Downloads unavailable. Restart the app or check storage.';}
+  finally{localDownloadsBusy=false;}
+}
+async function retryLocalDownloads() {
+  try{await nativeJson('/api/local_downloads/retry',{});await refreshLocalDownloads();}
+  catch(_){document.getElementById('local-downloads-summary').textContent='Could not retry. Check storage and try again.';}
 }
 let telegramStatusBusy = false;
 async function refreshTelegramSummary() {
@@ -995,6 +1040,16 @@ async function confirmSharedVideo() {
   await playSong({id,title:'Shared YouTube song',artist:'',url:'https://www.youtube.com/watch?v='+id,thumbnail:'https://img.youtube.com/vi/'+id+'/hqdefault.jpg'},{shared:true});
   openNowPlaying();
 }
+// Keep raw fixed diagnostic codes in state for support, but make the visible
+// message understandable. This does not alter source selection or retry it.
+function playbackMessage(raw) {
+  const text=String(raw || '');
+  if (text.includes('provider_sign_in_or_bot_challenge')) {
+    const codes=['provider_status_login_required','provider_status_ok','provider_status_other','provider_status_missing','provider_clue_bot','provider_clue_captcha','provider_clue_sign_in','provider_clue_login_required'].filter(code=>text.includes(code));
+    return 'The online provider requested sign-in or a bot check. Downloaded songs can still play.'+(codes.length?' ('+codes.join(', ')+')':'');
+  }
+  return text;
+}
 async function playSong(t, options = {}) {
   const attempt = ++playbackAttempt;
   renderSelection(t);
@@ -1014,7 +1069,7 @@ async function playSong(t, options = {}) {
     syncNowPlaying();
     document.getElementById('time-display').textContent = 'Resolving on this device...';
     try {
-      const info = await nativeJson('/api/play', { video_id: nativeVideoId(t), ...(options.shared ? {} : {track:t}) });
+      const info = await nativeJson('/api/play', { video_id: nativeVideoId(t), ...(options.shared ? {} : {track:t}), ...(options.downloadedCollection ? {downloaded_collection: options.downloadedCollection.slice(0,500)} : {}) });
       if (attempt !== playbackAttempt) return;
       if (info.title && info.title !== t.title) { t.title = info.title; renderSelection(t); }
       state.stopped = false; state.nativeStage = 'playing'; state.nativeError = '';
@@ -1025,7 +1080,7 @@ async function playSong(t, options = {}) {
       state.stopped = true;
       setPlayingState(false);
       state.nativeStage = 'error'; state.nativeError = error.message.slice(0, 300);
-      document.getElementById('time-display').textContent = state.nativeError;
+      document.getElementById('time-display').textContent = playbackMessage(state.nativeError);
       syncNowPlaying();
     } finally {
       if (attempt === playbackAttempt) state.nativeStarting = false;
@@ -1188,7 +1243,7 @@ async function navigateTrack(direction) {
       await playSong(result.track, { notifyServer: false, mode: result.mode });
     }
   } catch (error) {
-    document.getElementById('time-display').textContent = error.message;
+    document.getElementById('time-display').textContent = playbackMessage(error.message);
   } finally {
     navigationBusy = false;
   }
@@ -1302,12 +1357,13 @@ function renderGrid(tracks, containerId, showHeart) {
       '<button class="card-heart' + (isLiked ? ' liked' : '') + '" data-action="like" data-track-id="' + escapeHtml(t.id) + '" aria-label="Like song" aria-pressed="' + isLiked + '">' +
       icon('heart') +
       '</button>';
-    card.querySelector('[data-action="play"]').onclick = event => { event.stopPropagation(); playSong(t); };
+    const playCard = () => playSong(t, containerId === 'downloaded-songs' && state.nativePlayback ? {downloadedCollection:tracks} : {});
+    card.querySelector('[data-action="play"]').onclick = event => { event.stopPropagation(); playCard(); };
     card.querySelector('[data-action="queue"]').onclick = event => { event.stopPropagation(); queueAdd(t); };
     card.querySelector('[data-action="like"]').onclick = event => { event.stopPropagation(); toggleLike(t); };
-    card.onclick = () => playSong(t);
+    card.onclick = playCard;
     card.onkeydown = event => {
-      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); playSong(t); }
+      if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); playCard(); }
     };
     fragment.appendChild(card);
   });
@@ -1332,7 +1388,7 @@ async function toggleLike(t) {
     document.getElementById('liked-count').textContent = state.liked.length;
     if (currentTab === 'library') renderGrid(state.liked, 'full-history', true);
     if (currentTab === 'home') renderGrid(state.liked, 'recent-history', true);
-    songFeedback(already ? 'Removed from favorites.' : 'Added to favorites — find it in Library → Liked Songs.');
+    songFeedback(already ? 'Removed from favorites. Saved files stay on your phone.' : (state.nativePlayback ? 'Added to favorites and queued for download. Check Settings for progress.' : 'Added to favorites — find it in Library → Liked Songs.'));
   } catch (error) {
     songFeedback('Could not update favorites: ' + error.message);
   } finally {
@@ -1556,7 +1612,44 @@ async function loadHome() {
   if (failed) throw failed.reason;
 }
 
+let downloadedLoadGeneration=0;
+async function loadDownloadedSongs() {
+  if (!nativeAppSettingsReady) return;
+  const generation=++downloadedLoadGeneration;
+  const status=document.getElementById('downloaded-status');
+  try {
+    const result=await api('GET','/api/local_music');
+    if (generation!==downloadedLoadGeneration) return;
+    const items=Array.isArray(result.items)?result.items:[];
+    renderGrid(items,'downloaded-songs',true);
+    document.getElementById('music-permission').hidden=!result.permission_required;
+    status.textContent=result.error || (result.permission_required ? 'Some songs may be hidden. Allow music access to find songs saved by an earlier install, then tap Refresh.' : (items.length ? 'Saved in Music / Aysha Music. These play without internet.' : 'No saved songs found in Music / Aysha Music.'));
+  } catch (_) {if (generation===downloadedLoadGeneration) {document.getElementById('downloaded-songs').innerHTML='';status.textContent='Could not read the music folder. Check app permissions and tap Refresh.';}}
+}
+let telegramSavedGeneration=0;
+async function loadTelegramSaved() {
+  if (!nativeAppSettingsReady) return;
+  const generation=++telegramSavedGeneration;
+  const status=document.getElementById('telegram-saved-status');
+  const count=document.getElementById('telegram-saved-count');
+  const list=document.getElementById('telegram-saved-songs');
+  try {
+    const result=await api('GET','/api/tg/saved');
+    if (generation!==telegramSavedGeneration) return;
+    const items=Array.isArray(result.items)?result.items:[];
+    count.textContent=String(items.length);
+    if (!result.authorized) {list.innerHTML='';status.textContent='Connect your Telegram account in Settings to see songs indexed on this device.';return;}
+    if (!items.length) {list.innerHTML='';status.textContent='No saved songs indexed on this device yet. This list does not scan all your Telegram messages.';return;}
+    renderGrid(items,'telegram-saved-songs',true);
+    status.textContent='Up to 200 confirmed saves indexed on this device; not a full Telegram history. Playing uses your local copy first, then Telegram or online fallback.';
+  } catch (_) {
+    if (generation!==telegramSavedGeneration) return;
+    count.textContent='—';list.innerHTML='';status.textContent='Could not load saved songs. Check your Telegram connection and refresh.';
+  }
+}
 async function loadLiked() {
+  loadDownloadedSongs();
+  loadTelegramSaved();
   renderSongRatings();
   await refreshFavorites();
   renderGrid(state.liked, 'full-history', true);
@@ -1650,6 +1743,47 @@ const comfortQuotes = [
 ].map(([id, category, text]) => ({ id, category, text }));
 const quoteStorageKey = 'aysha.comfort.v1';
 const quoteState = { loaded: false, category: 'all', currentId: 'love-1', saved: [], more: {}, personalize: false, storageAvailable: true };
+// WebView storage remains a rollback/failure mirror; Rust is authoritative
+// after successful migration. Dirty records survive an interrupted write.
+const quoteDirtyKey = 'aysha.comfort.rust-pending.v1';
+let quoteRevision=0, quoteRustRead=null, quoteRustWrites=Promise.resolve(), quoteRustAvailable=true;
+function quoteRecord() { return {version:1,saved:[...quoteState.saved],more:{...quoteState.more},personalize:quoteState.personalize}; }
+function markQuoteDirty() { try { localStorage.setItem(quoteDirtyKey,'1'); } catch (_) {} }
+function syncQuoteToRust(record, revision) {
+  quoteRustWrites=quoteRustWrites.catch(()=>{}).then(async()=>{
+    if (!(await quoteRustRead)) { quoteRustAvailable=false; return; }
+    try {
+      await nativeJson('/api/quote_preferences',record);
+      quoteRustAvailable=true;
+      if (revision===quoteRevision) { try {localStorage.removeItem(quoteDirtyKey);} catch (_) {} }
+    } catch (_) { quoteRustAvailable=false; }
+    if (quoteState.loaded) renderQuote();
+  });
+}
+function loadRustQuotePreferences() {
+  if (!state.nativePlayback || quoteRustRead) return;
+  const revision=quoteRevision;
+  quoteRustRead=api('GET','/api/quote_preferences').then(result=>{
+    const data=result && result.preferences;
+    let dirty=false;try { dirty=localStorage.getItem(quoteDirtyKey)==='1'; } catch (_) {}
+    if (revision!==quoteRevision) return true; // a newer user edit wins
+    if (dirty || data===null) {
+      // An unreadable WebView store is not evidence of an empty preference.
+      if (!quoteState.storageAvailable) throw new Error('Local preferences unavailable');
+      markQuoteDirty();
+      // Enqueue only after this read resolves; never await the queue here.
+      syncQuoteToRust(quoteRecord(),quoteRevision);
+    } else if (data && data.version===1) {
+      quoteState.saved=Array.isArray(data.saved)?data.saved:[];
+      quoteState.more=data.more || {};
+      quoteState.personalize=data.personalize===true;
+      try {localStorage.setItem(quoteStorageKey,JSON.stringify(data));} catch (_) {quoteState.storageAvailable=false;}
+      renderQuote();
+    } else { throw new Error('Invalid quote preference response'); }
+    quoteRustAvailable=true;return true;
+  }).catch(()=>{quoteRustAvailable=false; if(quoteState.loaded)renderQuote();return false;});
+}
+
 
 function initializeQuotes() {
   if (!quoteState.loaded) {
@@ -1671,6 +1805,7 @@ function initializeQuotes() {
       }
     } catch (_) { quoteState.storageAvailable = false; }
   }
+  loadRustQuotePreferences();
   renderQuote();
 }
 
@@ -1679,6 +1814,10 @@ function persistQuoteChoices() {
     localStorage.setItem(quoteStorageKey, JSON.stringify({ version: 1, saved: quoteState.saved, more: quoteState.more, personalize: quoteState.personalize }));
     quoteState.storageAvailable = true;
   } catch (_) { quoteState.storageAvailable = false; }
+  if (state.nativePlayback) {
+    quoteRevision++;markQuoteDirty();loadRustQuotePreferences();
+    syncQuoteToRust(quoteRecord(),quoteRevision);
+  }
 }
 
 function quoteWeight(quote) {
@@ -1728,8 +1867,9 @@ function renderQuote() {
   document.getElementById('quote-selection-note').textContent = quoteState.personalize
     ? 'The “For you” mix favors categories you explicitly save or choose, with a little variety. No mood or viewing tracking.'
     : 'An untailored mix of gentle messages. Enable optional personalization below to use “More like this”.';
-  document.getElementById('quote-storage-status').textContent = quoteState.storageAvailable
-    ? '' : 'Browser storage is unavailable or could not be read. Your choices work on this page, but may not survive a reload.';
+  document.getElementById('quote-storage-status').textContent = !quoteState.storageAvailable
+    ? 'Browser storage is unavailable or could not be read. Your choices may not survive a reload.'
+    : (!quoteRustAvailable && state.nativePlayback ? 'Saved on this device; Rust settings could not be synced yet.' : '');
   document.querySelectorAll('[data-quote-category]').forEach(button => {
     const active = button.dataset.quoteCategory === quoteState.category;
     button.classList.toggle('active', active);
@@ -1771,6 +1911,10 @@ function resetQuotePreferences() {
   quoteState.currentId = 'love-1';
   try { localStorage.removeItem(quoteStorageKey); quoteState.storageAvailable = true; }
   catch (_) { quoteState.storageAvailable = false; }
+  if (state.nativePlayback) {
+    quoteRevision++;markQuoteDirty();loadRustQuotePreferences();
+    syncQuoteToRust(quoteRecord(),quoteRevision);
+  }
   renderQuote();
   document.getElementById('quote-storage-status').textContent = quoteState.storageAvailable
     ? 'Saved quotes and preferences deleted. Personalization is off.'
@@ -1885,7 +2029,7 @@ function syncNowPlaying() {
   if (!seeking) document.getElementById('full-progress').style.width = Number.isFinite(duration) && duration > 0 ? Math.min(100, position / duration * 100) + '%' : '0%';
   document.getElementById('full-volume').value = state.volume;
   document.getElementById('full-error').hidden = !state.nativeError;
-  document.getElementById('full-error').textContent = state.nativeError;
+  document.getElementById('full-error').textContent = playbackMessage(state.nativeError);
 }
 
 function openNowPlaying() {
@@ -1962,11 +2106,15 @@ async function pollStatus() {
       if (player.error) {
         state.nativeError = String(player.error).slice(0, 300);
         state.stopped = true; setPlayingState(false);
-        document.getElementById('time-display').textContent = state.nativeError;
+        document.getElementById('time-display').textContent = playbackMessage(state.nativeError);
         syncNowPlaying(); return;
       }
       state.nativeError = '';
       if (player.state === 'buffering') {
+        // Buffering represents an active play request, not a paused player.
+        // Keep Pause available even after a resume immediately enters buffering.
+        state.stopped = false;
+        if (!state.is_playing) setPlayingState(true);
         document.getElementById('time-display').textContent = 'Buffering audio on this phone…';
         syncNowPlaying(); return;
       }
@@ -2025,6 +2173,7 @@ async function pollStatus() {
 }
 setInterval(() => { if (!document.hidden) pollStatus(); }, 1000);
 setInterval(() => { if (!document.hidden && currentTab === 'settings') refreshTelegramSummary(); }, 2000);
+setInterval(() => { if (state.nativePlayback && !document.hidden && currentTab === 'settings') refreshLocalDownloads(); }, 2000);
 
 document.getElementById('audio-player').addEventListener('ended', function() {
   if (state.playMode === 'browser' && !state.stopped) {
