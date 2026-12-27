@@ -23,27 +23,10 @@ jobs:
             & ./windows-app/sign-candidate.ps1 -CertificateThumbprint ('0' * 40) -SignToolPath 'not-present.exe' -TimestampUrl 'https://user:password@example.invalid/'
           } catch { $rejected = $_.Exception.Message -like '*TimestampUrl*' }
           if (-not $rejected) { throw 'Signing script did not reject the invalid timestamp URL' }
-      - name: Build native Rust desktop candidate
-        working-directory: windows-app
+      - name: Verify pinned dependencies for embedding
         shell: pwsh
         run: |
-          cmd /c "cargo build --release --color never > build-log.txt 2>&1"
-          $code = $LASTEXITCODE
-          Get-Content build-log.txt | Write-Output
-          if ($code -ne 0) {
-            $tail = (Get-Content build-log.txt -Tail 80) -join "`n"
-            $tail = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
-            Write-Output ("::error::" + $tail)
-            exit $code
-          }
-      - name: Run offline Rust desktop tests
-        working-directory: windows-app
-        run: cargo test
-      - name: Test Windows metadata network policy (offline)
-        run: cargo test --manifest-path Cargo.toml --features phone --lib windows_direct_network_disables_explicit_proxy_offline
-      - name: Package pinned yt-dlp executable
-        shell: pwsh
-        run: |
+          New-Item -ItemType Directory -Force "windows-app/target/release" | Out-Null
           $denoZip = "$env:RUNNER_TEMP/deno.zip"
           $denoDir = "$env:RUNNER_TEMP/deno-dist"
           Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip" -OutFile $denoZip
@@ -87,21 +70,63 @@ jobs:
           if ($runtimeStatus -ne 0 -or $debugOutput -notmatch 'JS runtimes:.*deno') { throw "Offline yt-dlp runtime recognition test failed: $debugOutput" }
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md" -OutFile "windows-app/target/release/DENO-LICENSE.txt"
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.10.26/LICENSE" -OutFile "windows-app/target/release/YT-DLP-LICENSE.txt"
-      - name: Report packaged executable sizes
+          "AYSHA_BUNDLED_YTDLP_PATH=$((Resolve-Path $dest).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AYSHA_BUNDLED_DENO_PATH=$denoPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AYSHA_YTDLP_LICENSE_PATH=$((Resolve-Path 'windows-app/target/release/YT-DLP-LICENSE.txt').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AYSHA_DENO_LICENSE_PATH=$((Resolve-Path 'windows-app/target/release/DENO-LICENSE.txt').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build native Rust desktop candidate
+        working-directory: windows-app
         shell: pwsh
         run: |
-          Get-Item windows-app/target/release/aysha-windows.exe, windows-app/target/release/yt-dlp.exe, windows-app/target/release/deno.exe | ForEach-Object {
+          cmd /c "cargo build --release --color never > build-log.txt 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content build-log.txt | Write-Output
+          if ($code -ne 0) {
+            $tail = (Get-Content build-log.txt -Tail 80) -join "`n"
+            $tail = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output ("::error::" + $tail)
+            exit $code
+          }
+      - name: Run offline Rust desktop tests
+        working-directory: windows-app
+        run: cargo test
+      - name: Test Windows metadata network policy (offline)
+        run: cargo test --manifest-path Cargo.toml --features phone --lib windows_direct_network_disables_explicit_proxy_offline
+      - name: Verify the single executable in isolation (offline)
+        shell: pwsh
+        run: |
+          $isolated = Join-Path $env:RUNNER_TEMP "aysha-single-exe"
+          New-Item -ItemType Directory -Force $isolated | Out-Null
+          Copy-Item windows-app/target/release/aysha-windows.exe "$isolated/aysha-windows.exe"
+          $oldLocalAppData = $env:LOCALAPPDATA
+          try {
+            $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "aysha-single-exe-profile"
+            $app = Start-Process -FilePath "$isolated/aysha-windows.exe" -ArgumentList "--verify-embedded-tools" -Wait -PassThru
+            if ($app.ExitCode -ne 0) { throw "Embedded tool preparation failed: $($app.ExitCode)" }
+            $runtime = Join-Path $env:LOCALAPPDATA "AyshaMusicRustDesktop/runtime/runtime-2026.10.26-deno-2.9.8"
+            $yt = Join-Path $runtime "yt-dlp.exe"
+            $deno = Join-Path $runtime "deno.exe"
+            if ((Get-FileHash $yt -Algorithm SHA256).Hash.ToLower() -ne "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d") { throw "Extracted yt-dlp mismatch" }
+            if ((Get-FileHash $deno -Algorithm SHA256).Hash -ne (Get-FileHash $env:AYSHA_BUNDLED_DENO_PATH -Algorithm SHA256).Hash) { throw "Extracted Deno mismatch" }
+            & $yt --ignore-config --version
+            if ($LASTEXITCODE -ne 0) { throw "Embedded yt-dlp did not run" }
+            & $deno --version
+            if ($LASTEXITCODE -ne 0) { throw "Embedded Deno did not run" }
+            python windows-app/fixtures/test_offline_download.py $yt
+            if ($LASTEXITCODE -ne 0) { throw "Embedded downloader offline fixture failed" }
+            $again = Start-Process -FilePath "$isolated/aysha-windows.exe" -ArgumentList "--verify-embedded-tools" -Wait -PassThru
+            if ($again.ExitCode -ne 0) { throw "Embedded tools could not be reused" }
+            if ((Get-ChildItem $isolated -File).Count -ne 1) { throw "Standalone test requires only the Aysha EXE" }
+          } finally { $env:LOCALAPPDATA = $oldLocalAppData }
+      - name: Report packaged executable size
+        shell: pwsh
+        run: |
+          Get-Item windows-app/target/release/aysha-windows.exe | ForEach-Object {
             Write-Output ("{0}: {1:N2} MiB ({2} bytes)" -f $_.Name, ($_.Length / 1MB), $_.Length)
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: aysha-windows-rust-candidate
-          path: |
-            windows-app/target/release/aysha-windows.exe
-            windows-app/target/release/yt-dlp.exe
-            windows-app/target/release/deno.exe
-            windows-app/target/release/DENO-LICENSE.txt
-            windows-app/target/release/THIRD_PARTY.txt
-            windows-app/target/release/YT-DLP-LICENSE.txt
+          name: aysha-windows-rust-single-exe
+          path: windows-app/target/release/aysha-windows.exe
           if-no-files-found: error
           retention-days: 14

@@ -2,6 +2,7 @@
 
 mod diagnostics;
 mod downloader;
+mod embedded_tools;
 mod local_library;
 mod local_audio;
 mod opus_source;
@@ -137,8 +138,9 @@ fn playback_error(error:&str)->String {
     if online_challenge(error) {"A possible sign-in or bot-check message was detected. Online playback has stopped for this session; see the report for more context.".into()}
     else if error.contains("ytdlp_python_module_missing") {"The selected Python does not have the yt-dlp module installed. See the setup instructions.".into()}
     else if error.contains("ytdlp_python_missing") {"The selected Python executable is unavailable. Choose it again in Settings.".into()}
-    else if error.contains("ytdlp_missing") {"yt-dlp.exe is missing. Extract the complete ZIP and keep both executables together.".into()}
-    else if error.contains("ytdlp_js_runtime_missing") {"deno.exe is missing. Extract the complete ZIP and keep all executable files together.".into()}
+    else if error.contains("bundled_tools_unavailable") {"Could not prepare the bundled playback tools. Check available space and permissions, then restart Aysha.".into()}
+    else if error.contains("ytdlp_missing") {"The bundled downloader is unavailable.".into()}
+    else if error.contains("ytdlp_js_runtime_missing") {"The bundled JavaScript runtime is unavailable.".into()}
     else if error.contains("ytdlp_images_only") {"The online source returned images but no audio. Nothing was downloaded; local files can still play.".into()}
     else if error.starts_with("ytdlp_") {format!("Online audio could not be prepared ({error}). View the error report for details.")}
     else if error.starts_with("local_settings_") {"Could not read or save the music folder setting. Check app storage access.".into()}
@@ -484,6 +486,7 @@ impl eframe::App for Aysha {
                         ui.label(RichText::new("Ctrl+P: play/pause · Ctrl+S: stop · Ctrl+B: previous · Ctrl+F: next. Shortcuts work when Aysha is focused, outside text fields.").color(MUTED));
                         ui.add_space(12.0);
                         ui.label(RichText::new("Online downloader").size(20.0).strong());
+                        ui.label(RichText::new("Playback tools are included in Aysha and prepared in your Windows user profile when needed.").color(MUTED));
                         ui.label(RichText::new(if self.python_path.is_some(){"Selected: your Python and its installed yt-dlp module (this session only)."}else{"Selected: packaged yt-dlp (default)."}).color(MUTED));
                         ui.label(RichText::new("Both use the same web source; choosing Python may not fix missing audio. Only select a Python installation you trust.").color(MUTED));
                         ui.horizontal_wrapped(|ui|{
@@ -513,6 +516,11 @@ impl eframe::App for Aysha {
                             if ui.button("Clear errors").clicked(){self.events.clear();}
                         });
                         ui.add_space(18.0);ui.label(RichText::new("About").size(20.0).strong());
+                        ui.collapsing("Third-party licenses",|ui| {
+                            ui.label(include_str!("../THIRD_PARTY.txt"));
+                            ui.label(embedded_tools::YTDLP_LICENSE);
+                            ui.label(embedded_tools::DENO_LICENSE);
+                        });
                         ui.label(RichText::new(format!("Aysha Music for Windows · v{}",env!("CARGO_PKG_VERSION"))).color(MUTED));
                         ui.label(RichText::new("Early candidate · online playback may be unavailable").color(MUTED));
                         ui.add_space(18.0);ui.label("Made with ❤️ for Aysha — with love, from Afzal");
@@ -536,6 +544,10 @@ impl eframe::App for Aysha {
 }
 
 fn main() -> eframe::Result {
+    // Packaging smoke check: no UI, provider request, or music data access.
+    if std::env::args_os().any(|arg|arg=="--verify-embedded-tools") {
+        std::process::exit(if embedded_tools::paths().is_ok(){0}else{1});
+    }
     let (tx,rx)=match worker() {Ok(pair)=>pair,Err(error)=>{eprintln!("{error}");return Ok(());}};
     // Poll in a dedicated thread: GUI repaint frequency does not control audio.
     let status=tx.clone();std::thread::spawn(move || loop {

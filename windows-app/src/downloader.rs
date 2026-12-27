@@ -89,17 +89,15 @@ impl DiagnosticCollector {
         self.codes.join(", ")
     }
 }
-fn bundled_executable(name:&str,error:&'static str)->Result<PathBuf,&'static str> {
-    let exe=std::env::current_exe().map_err(|_|error)?;
-    let path=exe.parent().ok_or(error)?.join(name);
-    if !path.is_file(){return Err(error);} Ok(path)
-}
 
 pub enum Input { Webm(crate::progressive_buffer::ProgressiveReader,Arc<std::sync::Mutex<Option<String>>>), Mp4(crate::progressive_buffer::ProgressiveReader,Arc<std::sync::Mutex<Option<String>>>) }
 pub async fn fetch_progressive(id:&str,generation:Arc<AtomicU64>,expected:u64,python:Option<PathBuf>,choice:AudioChoice,provider_blocked:Arc<AtomicBool>,challenge_detail:Arc<std::sync::Mutex<Option<String>>>)->Result<Input,String> {
     if !valid_id(id){return Err("invalid_video_id".into());}
-    let exe=match python.as_ref() {Some(path) if path.is_file()=>path.clone(), Some(_)=>return Err("ytdlp_python_missing".into()),None=>bundled_executable("yt-dlp.exe","ytdlp_missing").map_err(str::to_owned)?};
-    let runtime=bundled_executable("deno.exe","ytdlp_js_runtime_missing").map_err(str::to_owned)?;
+    if python.as_ref().is_some_and(|path|!path.is_file()){return Err("ytdlp_python_missing".into());}
+    let tools=tokio::task::spawn_blocking(crate::embedded_tools::paths).await
+        .map_err(|_|"bundled_tools_unavailable".to_string())?.map_err(str::to_owned)?;
+    let exe=python.as_ref().cloned().unwrap_or(tools.ytdlp);
+    let runtime=tools.deno;
     let runtime_arg=format!("deno:{}",runtime.to_str().ok_or("ytdlp_js_runtime_missing")?);
     let mut command=tokio::process::Command::new(exe);
     if python.is_some() {command.args(["-I","-m","yt_dlp"]);}

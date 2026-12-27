@@ -1,6 +1,6 @@
 # Aysha Music — Windows Rust-native candidate
 
-This is an **early candidate**, not a production-ready or full Android clone. The UI and backend are Rust, with Windows system APIs for audio and file dialogs. The Windows ZIP contains the Rust app, a pinned `yt-dlp.exe` (including its Python runtime), and a pinned Deno JavaScript runtime. No separate Python, Node, Deno, browser or external Aysha server installation is required. Keep all three executables in the same folder. Dependencies such as egui, rodio/CPAL and system APIs are still used. There is no auto-updater.
+This is an **early candidate**, not a production-ready or full Android clone. The UI and backend are Rust, with Windows system APIs for audio and file dialogs. The Windows ZIP contains one `aysha-windows.exe`, with pinned yt-dlp (including its Python runtime) and Deno embedded inside it. On the first online playback attempt, Aysha extracts and verifies these components in `%LOCALAPPDATA%\AyshaMusicRustDesktop\runtime`; they still run as separate child processes. No separate Python, Node, Deno, browser or external Aysha server installation is required, and users do not need to keep extra EXEs beside Aysha. Third-party licenses are available under Settings → About. Dependencies such as egui, rodio/CPAL and system APIs are still used. There is no auto-updater.
 
 ## Local music
 
@@ -18,7 +18,7 @@ Open **Settings**, then use **View error report** and **Copy report**, to share 
 
 Windows data lives separately under `%LOCALAPPDATA%\AyshaMusicRustDesktop`; Android data is not shared. Telegram account setup, automatic continuation, preferences, full library features, UI parity, packaging/installer, signing and other Android features remain incomplete. The app executable is an unsigned CI candidate; Windows application-control policy has blocked an earlier build. A new build does not resolve signing, and either bundled executable may also be blocked. Automated tests do not prove physical speaker output or provider availability. See `docs/WINDOWS_RESEARCH.md` for the linked-project review and remaining release gates.
 
-Build on Windows with Rust and MSVC: `cargo build --release --manifest-path windows-app/Cargo.toml`.
+A Windows release build requires Rust/MSVC and the four environment variables `AYSHA_BUNDLED_YTDLP_PATH`, `AYSHA_BUNDLED_DENO_PATH`, `AYSHA_YTDLP_LICENSE_PATH`, and `AYSHA_DENO_LICENSE_PATH` pointing to verified dependency executables and their license files. CI downloads pinned versions and verifies their SHA-256 values before embedding. Then run `cargo build --release --manifest-path windows-app/Cargo.toml`. A debug build without the variables runs but its embedded online downloader is unavailable.
 
 ## Audio dependencies
 
@@ -44,10 +44,9 @@ Run on the signing machine, replacing the values locally:
   -TimestampUrl '<provider RFC 3161 timestamp URL>'
 ```
 
-Copy the verified executable into a new folder alongside the exact packaged
-`yt-dlp.exe`, `deno.exe`, and license files. Verify the signatures and policy
-requirements for those third-party executables separately; signing Aysha does
-not sign them. Certificate trust, timestamping and Application Control policy
+The verified executable contains the packaged tools and their license texts.
+Verify the signatures and policy requirements for the embedded third-party
+executables separately; signing Aysha does not sign them. Certificate trust, timestamping and Application Control policy
 are separate checks, so a successful signature is **not** a guarantee that a
 specific computer will allow it. Obtain a certificate through a trusted issuer;
 do not commit or send private keys, passwords, or certificates in chat.
@@ -109,3 +108,7 @@ first download finishes but its stderr triggered the session stop. A later play
 attempt includes those clues in the error report instead of only the generic
 session-block code. No raw provider text is saved, and the stop policy is
 unchanged. This is a diagnostic improvement, not a proven provider-access fix.
+
+## Windows 0.20.0 — single-file packaging
+
+The CI artifact contains only `aysha-windows.exe`. The application embeds the pinned yt-dlp and Deno binaries and extracts them on demand under the current Windows user's local app data, verifies their exact bytes, and reuses them on later launches. Existing mismatching files fail closed rather than being silently replaced; other local data is untouched. Both tools remain separate processes and consume disk space. Licenses are visible inside Settings. No updater, provider change, bot-check fix, NewPipe or aria2 integration is added. Offline Windows CI tests do not prove live playback or physical-PC compatibility; application-control software may still block the app or extracted helpers.

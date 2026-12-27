@@ -32,6 +32,7 @@ fn codes(text: &str) -> Vec<&'static str> {
         ("ytdlp_js_runtime_unavailable", "ytdlp_js_runtime_unavailable"),
         ("ytdlp_fetch_failed", "ytdlp_fetch_failed"),
         ("ytdlp_missing", "ytdlp_missing"),
+        ("bundled_tools_unavailable", "bundled_tools_unavailable"),
         ("ytdlp_python_missing", "ytdlp_python_missing"),
         ("ytdlp_python_module_missing", "ytdlp_python_module_missing"),
         ("ytdlp_python_mode", "ytdlp_python_mode"),
