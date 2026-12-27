@@ -25,3 +25,7 @@ jobs:
           result=$?
           set -e
           test "$result" -eq 2
+      - name: Verify Java fixture through the Rust helper boundary (offline)
+        run: |
+          export MUSIC_TEST_NEWPIPE_HELPER="$GITHUB_WORKSPACE/prototypes/newpipe-adapter/build/install/aysha-newpipe-adapter/bin/aysha-newpipe-adapter"
+          cargo test --locked --bin music-server newpipe_java_helper_offline_fixture_matches_rust_parser

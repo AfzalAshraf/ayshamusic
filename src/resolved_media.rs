@@ -325,6 +325,14 @@ mod tests {
         assert_eq!(args,vec!["--pipe",ID]);
     }
     #[tokio::test]
+    async fn newpipe_java_helper_offline_fixture_matches_rust_parser() {
+        let Ok(helper)=std::env::var("MUSIC_TEST_NEWPIPE_HELPER") else {return};
+        assert!(std::path::Path::new(&helper).is_absolute());
+        let mut command=Command::new(helper);command.arg("--offline-fixture");
+        let selected=resolve(command,ID).await.unwrap();
+        assert_eq!(selected.mime,"audio/mp4");
+    }
+    #[tokio::test]
     async fn fixture_resolver_is_reaped_before_a_selection_is_returned() {
         let mut command=Command::new("printf");command.arg("%s").arg(serde_json::to_string(&fixture()).unwrap());
         let selected=resolve(command,ID).await.unwrap();

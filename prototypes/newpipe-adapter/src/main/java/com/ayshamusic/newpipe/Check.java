@@ -32,6 +32,18 @@ public final class Check {
     }
 
     public static void main(String[] args) {
+        if (args.length == 1 && "--offline-fixture".equals(args[0])) {
+            try {
+                org.schabi.newpipe.extractor.services.youtube.ItagItem item = org.schabi.newpipe.extractor.services.youtube.ItagItem.getItag(140);
+                item.setCodec("mp4a.40.2");
+                AudioStream fixture = new AudioStream.Builder().setId("140")
+                        .setContent("https://rr1.googlevideo.com/videoplayback?sig=OFFLINE_FIXTURE", true)
+                        .setMediaFormat(org.schabi.newpipe.extractor.MediaFormat.M4A)
+                        .setAverageBitrate(128).setItagItem(item).build();
+                System.out.print(record("fixture0001", fixture));
+            } catch (Exception e) { System.err.println("offline_fixture_failed"); System.exit(1); }
+            return;
+        }
         if (args.length != 2 || !("--video-id".equals(args[0]) || "--pipe".equals(args[0]))
                 || !args[1].matches("[A-Za-z0-9_-]{11}")) {
             System.err.println("Usage: --video-id VIDEO_ID (makes a live provider request)");
