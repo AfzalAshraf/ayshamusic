@@ -65,7 +65,15 @@ impl LocalFavorites {
         if let Some(ref t)=item {db.execute("UPDATE favorites SET status='downloading',bytes=0,total=NULL,error=NULL WHERE id=?1 AND favorite=1 AND status='queued'",[&t.id])?;}Ok(item)
     }
     pub fn progress(&self,id:&str,bytes:u64,total:Option<u64>) {let _=self.db.lock().unwrap().execute("UPDATE favorites SET bytes=?2,total=?3 WHERE id=?1 AND favorite=1 AND status='downloading'",params![id,bytes,total]);}
-    pub fn finish(&self,id:&str,ok:bool) {let _=self.db.lock().unwrap().execute("UPDATE favorites SET status=CASE WHEN favorite=0 THEN 'cancelled' WHEN ?2=1 THEN 'saved' ELSE 'failed' END,error=CASE WHEN ?2=1 THEN NULL ELSE 'Could not save this song. Check storage permission, space, or source availability; tap Retry.' END WHERE id=?1 AND status IN ('downloading','cancelled')",params![id,ok]);}
+    #[cfg(test)]
+    fn finish(&self,id:&str,ok:bool) {self.finish_with_failure(id,if ok {None} else {Some("download_failed")});}
+    pub(crate) fn finish_with_failure(&self,id:&str,failure:Option<&str>) {
+        let failure=failure.map(|code| match code {
+            "storage_permission"|"source_challenge"|"source_unavailable"|"parallel_unavailable"|"parallel_failed"|"transfer_failed"|"publish_failed"|"size_limit"|"cancelled"|"download_timeout"=>code,
+            _=>"download_failed",
+        });
+        let _=self.db.lock().unwrap().execute("UPDATE favorites SET status=CASE WHEN favorite=0 THEN 'cancelled' WHEN ?2 IS NULL THEN 'saved' ELSE 'failed' END,error=?2 WHERE id=?1 AND status IN ('downloading','cancelled')",params![id,failure]);
+    }
     pub fn retry(&self)->rusqlite::Result<usize> {let n=self.db.lock().unwrap().execute("UPDATE favorites SET status='queued',error=NULL,bytes=0,total=NULL WHERE favorite=1 AND status='failed'",[])?;if n>0 {self.wake.notify_one();}Ok(n)}
     pub fn status(&self)->rusqlite::Result<Value> {
         let db=self.db.lock().unwrap();let mut stmt=db.prepare("SELECT id,title,status,bytes,total,error FROM favorites WHERE favorite=1 ORDER BY CASE status WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END,rowid LIMIT 200")?;
@@ -82,6 +90,13 @@ impl LocalFavorites {
         {let db=LocalFavorites::open(&path).unwrap();db.like(&track()).unwrap();assert_eq!(db.next().unwrap().unwrap().id,"abcdefghijk");assert!(db.active("abcdefghijk"));}
         {let db=LocalFavorites::open(&path).unwrap();assert_eq!(db.liked().unwrap().len(),1);assert!(db.next().unwrap().is_some());db.finish("abcdefghijk",true);db.unlike("abcdefghijk").unwrap();assert_eq!(db.liked().unwrap().len(),0);db.like(&track()).unwrap();assert!(db.next().unwrap().is_none());assert_eq!(db.status().unwrap()["items"][0]["status"],"saved");}
         let _=std::fs::remove_file(path);
+    }
+    #[test] fn failure_stage_is_saved_and_untrusted_values_are_not_exposed() {
+        let db=LocalFavorites::test_memory();db.like(&track()).unwrap();db.next().unwrap();
+        db.finish_with_failure("abcdefghijk",Some("source_challenge"));
+        assert_eq!(db.status().unwrap()["items"][0]["error"],"source_challenge");
+        db.retry().unwrap();db.next().unwrap();db.finish_with_failure("abcdefghijk",Some("PRIVATE_FIXTURE"));
+        assert_eq!(db.status().unwrap()["items"][0]["error"],"download_failed");
     }
     #[test] fn metadata_remains_available_after_unlike() {
         let db=LocalFavorites::test_memory();db.like(&track()).unwrap();db.unlike("abcdefghijk").unwrap();

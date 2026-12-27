@@ -24,11 +24,15 @@ pub async fn worker(db:Arc<LocalFavorites>,cache:PathBuf) {
             // notified(), so no work is lost. Periodic fallback handles DB errors.
             _=>{tokio::select!{_=db.wake.notified()=>{},_=tokio::time::sleep(Duration::from_secs(2))=>{}};continue;}
         };
-        let path=match temporary_path(&cache,&track.id){Some(path)=>path,None=>{db.finish(&track.id,false);continue;}};
+        let path=match temporary_path(&cache,&track.id){Some(path)=>path,None=>{db.finish_with_failure(&track.id,Some("download_failed"));continue;}};
         let result=tokio::time::timeout(Duration::from_secs(15*60),download(&db,&track,&path)).await;
-        let success=matches!(result,Ok(Ok(())));
+        let failure=match result {
+            Ok(Ok(()))=>None,
+            Ok(Err(error))=>Some(failure_code(&error)),
+            Err(_)=>Some("download_timeout"),
+        };
         let _=tokio::fs::remove_file(&path).await;
-        db.finish(&track.id,success);
+        db.finish_with_failure(&track.id,failure);
     }
 }
 async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<()> {
@@ -36,7 +40,10 @@ async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<(
     if !crate::android::can_publish_favorites(){return Err(io::Error::other("storage permission unavailable"));}
     let http=crate::http_client().ok_or_else(||io::Error::other("unavailable"))?;
     let visitor=crate::visitor(http).await;
-    let audio=crate::resolve_default(http,&track.id,visitor.attached().then_some(visitor.value.as_str())).await.map_err(|_|io::Error::other("source unavailable"))?;
+    let audio=crate::resolve_default(http,&track.id,visitor.attached().then_some(visitor.value.as_str())).await.map_err(|error| {
+        if crate::youtube::terminal_provider_error(&error.to_string()) {io::Error::other("source challenge")}
+        else {io::Error::other("source unavailable")}
+    })?;
     if audio.content_length.is_some_and(|n|n==0 || n>MAX_BYTES){return Err(io::Error::other("size limit"));}
     if !db.active(&track.id){return Err(io::Error::other("cancelled"));}
     let connections=db.connections();
@@ -44,7 +51,7 @@ async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<(
         let client=crate::media_client().ok_or_else(||io::Error::other("unavailable"))?;
         let response=client.get(&audio.url).header(reqwest::header::USER_AGENT,audio.user_agent()).send().await.map_err(|_|io::Error::other("download failed"))?;
         if !response.status().is_success() || response.content_length().is_some_and(|n|n>MAX_BYTES) {return Err(io::Error::other("download rejected"));}
-        save_response(db,&track.id,path,response,audio.content_length).await?;
+        save_response(db,&track.id,path,response,audio.content_length).await.map_err(|_|io::Error::other("transfer or staging failed"))?;
     } else {
         // No redirect following or retries: a refusal, missing strong ETag,
         // unknown length or unsupported range ends this explicit attempt.
@@ -53,7 +60,7 @@ async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<(
         let mut headers=reqwest::header::HeaderMap::new();
         headers.insert(reqwest::header::USER_AGENT,reqwest::header::HeaderValue::from_static(audio.user_agent()));
         let client=reqwest::Client::builder().default_headers(headers).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|io::Error::other("unavailable"))?;
-        save_parallel(db,&track.id,path,&client,&audio.url,total,connections).await?;
+        save_parallel(db,&track.id,path,&client,&audio.url,total,connections).await.map_err(|_|io::Error::other("parallel transfer or staging failed"))?;
     }
     if !db.active(&track.id){return Err(io::Error::other("cancelled"));}
     let path=path.to_owned();let item=track.clone();
@@ -62,6 +69,22 @@ async fn download(db:&Arc<LocalFavorites>,track:&Track,path:&Path)->io::Result<(
         #[cfg(not(target_os="android"))] {let _=(path,item);false}
     }).await.unwrap_or(false);
     if !published{return Err(io::Error::other("publish failed"));}Ok(())
+}
+// Map only known, locally generated error labels. Never persist provider text,
+// signed URLs, filesystem paths, response bodies, or raw OS error strings.
+fn failure_code(error:&io::Error)->&'static str {
+    match error.to_string().as_str() {
+        "storage permission unavailable"=>"storage_permission",
+        "source challenge"=>"source_challenge",
+        "source unavailable"|"source rejected"=>"source_unavailable",
+        "range length unavailable"=>"parallel_unavailable",
+        "parallel transfer or staging failed"=>"parallel_failed",
+        "download failed"|"download rejected"|"transfer or staging failed"=>"transfer_failed",
+        "publish failed"=>"publish_failed",
+        "size limit"=>"size_limit",
+        "cancelled"=>"cancelled",
+        _=>"download_failed",
+    }
 }
 struct ProgressWriter<'a> {file:tokio::fs::File,db:&'a LocalFavorites,id:&'a str,written:u64,reported:u64,total:u64}
 impl AsyncWrite for ProgressWriter<'_> {
@@ -120,6 +143,12 @@ async fn save_response(db:&LocalFavorites,id:&str,path:&Path,response:reqwest::R
         assert_eq!(tokio::fs::read(&path).await.unwrap(),bytes);
         db.unlike(&track.id).unwrap();let response=reqwest::get(&url).await.unwrap();assert!(save_response(&db,&track.id,&path,response,None).await.is_err());
         let _=tokio::fs::remove_file(path).await;server.abort();
+    }
+    #[test] fn failure_codes_are_bounded_and_never_echo_private_errors() {
+        assert_eq!(failure_code(&io::Error::other("source challenge")),"source_challenge");
+        assert_eq!(failure_code(&io::Error::other("publish failed")),"publish_failed");
+        assert_eq!(failure_code(&io::Error::other("parallel transfer or staging failed")),"parallel_failed");
+        assert_eq!(failure_code(&io::Error::other("https://secret.invalid/private")),"download_failed");
     }
     #[test] fn paths_and_mp4_headers_are_bounded() {
         assert!(temporary_path(Path::new("/tmp"),"../../evil").is_none());

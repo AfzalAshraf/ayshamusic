@@ -1438,6 +1438,23 @@ test('download connection setting sends only the selected numeric mode', async (
   assert.match(h.element('download-connections-status').textContent,/do not resolve sign-in or bot checks/);
 });
 
+test('download failure stages are understandable and do not echo untrusted errors', () => {
+  const h=harness();
+  assert.match(h.context.downloadFailureMessage('source_challenge'),/Source:.*bot check/);
+  assert.match(h.context.downloadFailureMessage('parallel_failed'),/Transfer or staging/);
+  assert.match(h.context.downloadFailureMessage('publish_failed'),/Save:/);
+  assert.doesNotMatch(h.context.downloadFailureMessage('PRIVATE_FIXTURE'),/PRIVATE_FIXTURE/);
+  assert.doesNotMatch(h.context.downloadFailureMessage('__proto__'),/\[object/);
+});
+
+test('download list displays a safe failure stage', async () => {
+  const h=harness();
+  vm.runInContext('state.nativePlayback=true',h.context);
+  h.context.fetch=async()=>({ok:true,json:async()=>({items:[{title:'Song',status:'failed',error:'source_challenge'}]})});
+  await h.context.refreshLocalDownloads();
+  assert.match(h.element('local-downloads-list').innerHTML,/Source:.*bot check/);
+});
+
 test('provider challenge is understandable and retains only fixed diagnostic clues', () => {
   const h=harness();
   const msg=h.context.playbackMessage('all clients failed: provider_sign_in_or_bot_challenge, provider_status_login_required, provider_clue_bot PRIVATE_URL');

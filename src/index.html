@@ -884,6 +884,22 @@ async function setDownloadConnections(value) {
   catch(_){document.getElementById('download-connections-status').textContent='Could not change the setting.';await loadDownloadConnections();}
   finally{input.disabled=false;}
 }
+function downloadFailureMessage(code) {
+  const messages={
+    source_challenge:'Source: the provider requested sign-in or a bot check.',
+    source_unavailable:'Source: could not obtain an audio stream.',
+    storage_permission:'Storage: music folder permission is unavailable.',
+    parallel_unavailable:'Transfer: parallel mode needs a known compatible file length. Try 1 connection.',
+    parallel_failed:'Transfer or staging: parallel download failed. Try 1 connection.',
+    transfer_failed:'Transfer or staging: the stream could not be downloaded or saved temporarily.',
+    publish_failed:'Save: could not publish the completed file to your music folder.',
+    size_limit:'Source: this file exceeds the download size limit.',
+    download_timeout:'Download: the attempt timed out.',
+    cancelled:'Download: cancelled.',
+    download_failed:'Download: failed. Check source, storage and network.'
+  };
+  return Object.prototype.hasOwnProperty.call(messages,code) ? messages[code] : messages.download_failed;
+}
 let localDownloadsBusy=false;
 async function refreshLocalDownloads() {
   if(!state.nativePlayback || localDownloadsBusy)return;
@@ -895,7 +911,7 @@ async function refreshLocalDownloads() {
     document.getElementById('local-downloads-summary').textContent=`${saved} saved · ${queued} waiting or downloading · ${failed} need attention`;
     document.getElementById('local-downloads-list').innerHTML=items.filter(x=>x.status!=='saved').slice(0,20).map(x=>{
       const total=Number(x.total),bytes=Number(x.bytes);const pct=total>0&&Number.isFinite(bytes)?' · '+Math.min(100,Math.floor(bytes/total*100))+'%':'';
-      return '<p class="sync-note">'+escapeHtml(x.title)+' — '+escapeHtml(x.status)+escapeHtml(pct)+(x.status==='failed'?': check storage or source, then retry':'')+'</p>';
+      return '<p class="sync-note">'+escapeHtml(x.title)+' — '+escapeHtml(x.status)+escapeHtml(pct)+(x.status==='failed'?': '+escapeHtml(downloadFailureMessage(x.error)):'')+'</p>';
     }).join('');
   }catch(_){document.getElementById('local-downloads-summary').textContent='Downloads unavailable. Restart the app or check storage.';}
   finally{localDownloadsBusy=false;}
