@@ -212,3 +212,30 @@ next song". A new successfully selected song clears any stale end notice.
 Frontend contract tests cover the visible states. This is not a provider-access
 fix, performance claim, or physical-device certification; all existing saved
 files, Media3 playback, source policy and Android package remain unchanged.
+
+## Offline reproduction and official Android options
+
+A local synthetic HTTP fixture returns LOGIN_REQUIRED and a sign-in/not-a-bot
+reason. It exercises the actual response parser and Media3 profile selector,
+checks the same fixed categories seen on the phone, confirms the result stays
+terminal after one local request, and checks that private fixture text is not
+reported. This reproduces the *classification*, not the actual provider body,
+the reason for the user's restriction, or online playback. No live provider
+request, cookie collection or client rotation is part of this test.
+
+Official Android documentation points to the YouTube IFrame Player API in an
+embedded WebView, with YouTube's player visible (minimum 200 x 200 viewport),
+API-client identification and other requirements. The developer policies
+prohibit using the embedded API to separate audio, download media for offline
+play or enable player background play. This is therefore not a drop-in
+replacement for Aysha's requested audio-only, Media3, offline-download and
+background experience. It may still show a challenge; a Google account is not
+invariably required by the API but may be required for specific content or
+sessions. An optional visible-video integration would require a separate user
+decision, privacy/policy and architectural review; none was added here.
+
+References:
+- https://developers.google.com/youtube/android
+- https://developers.google.com/youtube/terms/required-minimum-functionality
+- https://developers.google.com/youtube/terms/developer-policies-guide
+- https://developers.google.com/youtube/iframe_api_reference

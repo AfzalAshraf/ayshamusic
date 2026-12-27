@@ -948,6 +948,36 @@ mod tests {
         assert!(challenge_diagnostic(&json!({"status":"OK"})).is_none());
     }
 
+    /// Reproduces the user's observed *categories*, not the actual private
+    /// provider response, using only a local synthetic HTTP server.
+    #[tokio::test] async fn offline_login_and_bot_response_is_terminal_and_private() {
+        use axum::{routing::post,Router,Json};
+        use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+        let calls=Arc::new(AtomicUsize::new(0));let counter=calls.clone();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint=format!("http://{}/player",listener.local_addr().unwrap());
+        let app=Router::new().route("/player",post(move || {let counter=counter.clone();async move {
+            counter.fetch_add(1,Ordering::SeqCst);
+            Json(json!({"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you are not a bot. PRIVATE_FIXTURE_ONLY"}}))
+        }}));
+        let task=tokio::spawn(async move {axum::serve(listener,app).await.unwrap();});
+        let http=http_client().unwrap();
+        let errors=crate::source_selection::select(playback_clients(true),|profile| {
+            let http=&http;let endpoint=&endpoint;
+            async move {
+                let (_,result)=resolve_with_endpoint(http,"fixture0001",profile,None,endpoint).await;
+                result.map_err(|e|e.to_string())
+            }
+        }).await.unwrap_err();
+        task.abort();
+        assert_eq!(calls.load(Ordering::SeqCst),1,"exactly one local request; no profile rotation");
+        assert_eq!(errors.len(),1);assert_eq!(errors[0].client,VISIONOS.name);
+        let error=&errors[0].error;
+        for code in ["provider_sign_in_or_bot_challenge","provider_status_login_required","provider_clue_bot","provider_clue_sign_in"] {assert!(error.contains(code),"missing {code}: {error}");}
+        assert!(terminal_provider_error(error));assert!(!error.contains("PRIVATE_FIXTURE_ONLY"));
+        assert!(!error.contains("127.0.0.1"));
+    }
+
     #[test] fn candidate_exact_id_denials_and_unsupported_sources_are_rejected() {
         let good = visionos_fixture();
         let audio = parse_player_json(&good,"fixture0001",VISIONOS.name).unwrap();
