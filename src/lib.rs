@@ -23,6 +23,7 @@ mod parallel_transfer;
 mod pcm_stream;
 mod audio_engine;
 mod source_selection;
+mod extractor_contract;
 mod platform_audio;
 mod tg_storage;
 mod archive_progress;
