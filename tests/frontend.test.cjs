@@ -1434,6 +1434,8 @@ test('download connection setting sends only the selected numeric mode', async (
   const req=h.calls.find(x=>x.url==='/api/download_connections');
   assert.deepEqual(JSON.parse(req.opts.body),{connections:4});
   assert.equal(h.element('download-connections').value,'4');
+  assert.match(h.element('download-connections-status').textContent,/Saved on this device/);
+  assert.match(h.element('download-connections-status').textContent,/do not resolve sign-in or bot checks/);
 });
 
 test('provider challenge is understandable and retains only fixed diagnostic clues', () => {

@@ -9,14 +9,19 @@ impl LocalFavorites {
     pub fn open(path: &Path)->rusqlite::Result<Self> {Self::from_connection(Connection::open(path)?)}
     #[cfg(test)] pub fn test_memory()->Self {Self::from_connection(Connection::open_in_memory().unwrap()).unwrap()}
     fn from_connection(db:Connection)->rusqlite::Result<Self> {
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS skip_delete_counts (id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_session TEXT NOT NULL); CREATE TABLE IF NOT EXISTS favorites (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, favorite INTEGER NOT NULL, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, total INTEGER, error TEXT); UPDATE favorites SET status='queued', bytes=0, total=NULL WHERE favorite=1 AND status='downloading';")?;
-        Ok(Self{db:Mutex::new(db),wake:tokio::sync::Notify::new(),connections:std::sync::atomic::AtomicUsize::new(1)})
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS skip_delete_counts (id TEXT PRIMARY KEY, count INTEGER NOT NULL, last_session TEXT NOT NULL); CREATE TABLE IF NOT EXISTS favorites (id TEXT PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, favorite INTEGER NOT NULL, status TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, total INTEGER, error TEXT); CREATE TABLE IF NOT EXISTS download_settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL); UPDATE favorites SET status='queued', bytes=0, total=NULL WHERE favorite=1 AND status='downloading';")?;
+        let stored:Option<i64>=db.query_row("SELECT value FROM download_settings WHERE key='connections'",[],|r|r.get(0)).optional()?;
+        let connections=stored.filter(|n|[1,4,8,16].contains(n)).unwrap_or(1) as usize;
+        Ok(Self{db:Mutex::new(db),wake:tokio::sync::Notify::new(),connections:std::sync::atomic::AtomicUsize::new(connections)})
     }
-    /// Session-only and opt-in: 1 preserves the existing sequential downloader.
+    /// Opt-in: 1 preserves the existing sequential downloader. Persist before
+    /// updating memory so a failed save cannot be reported as successful.
     pub fn connections(&self)->usize {self.connections.load(std::sync::atomic::Ordering::Relaxed)}
-    pub fn set_connections(&self,n:usize)->bool {
-        if ![1,4,8,16].contains(&n){return false;}
-        self.connections.store(n,std::sync::atomic::Ordering::Relaxed);true
+    pub fn set_connections(&self,n:usize)->rusqlite::Result<bool> {
+        if ![1,4,8,16].contains(&n){return Ok(false);}
+        let db=self.db.lock().unwrap();
+        db.execute("INSERT INTO download_settings(key,value) VALUES('connections',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[n as i64])?;
+        self.connections.store(n,std::sync::atomic::Ordering::Relaxed);Ok(true)
     }
     /// Record one validated manual skip for a local playback session. This is
     /// an offline foundation only; no deletion or playback event is wired yet.
@@ -97,8 +102,23 @@ impl LocalFavorites {
     }
     #[test] fn connection_modes_are_opt_in_and_bounded() {
         let db=LocalFavorites::test_memory();assert_eq!(db.connections(),1);
-        for n in [4,8,16,1] {assert!(db.set_connections(n));assert_eq!(db.connections(),n);}
-        for n in [0,2,17,usize::MAX] {assert!(!db.set_connections(n));assert_eq!(db.connections(),1);}
+        for n in [4,8,16,1] {assert!(db.set_connections(n).unwrap());assert_eq!(db.connections(),n);}
+        for n in [0,2,17,usize::MAX] {assert!(!db.set_connections(n).unwrap());assert_eq!(db.connections(),1);}
+    }
+    #[test] fn connection_setting_reports_save_failure_without_changing_memory() {
+        let db=LocalFavorites::test_memory();
+        db.db.lock().unwrap().execute_batch("CREATE TRIGGER reject_download_settings BEFORE INSERT ON download_settings BEGIN SELECT RAISE(FAIL, 'fixture'); END;").unwrap();
+        assert!(db.set_connections(4).is_err());
+        assert_eq!(db.connections(),1);
+    }
+    #[test] fn connection_setting_survives_restart_and_rejects_invalid_stored_values() {
+        let path=std::env::temp_dir().join(format!("aysha-download-settings-{}.sqlite",std::process::id()));
+        let _=std::fs::remove_file(&path);
+        {let db=LocalFavorites::open(&path).unwrap();db.like(&track()).unwrap();assert!(db.set_connections(8).unwrap());}
+        {let db=LocalFavorites::open(&path).unwrap();assert_eq!(db.connections(),8);assert_eq!(db.liked().unwrap().len(),1);
+         db.db.lock().unwrap().execute("UPDATE download_settings SET value=2 WHERE key='connections'",[]).unwrap();}
+        {let db=LocalFavorites::open(&path).unwrap();assert_eq!(db.connections(),1);assert_eq!(db.liked().unwrap().len(),1);}
+        let _=std::fs::remove_file(path);
     }
     #[tokio::test] async fn like_wakes_worker_without_waiting_for_poll() {
         let db=LocalFavorites::test_memory();

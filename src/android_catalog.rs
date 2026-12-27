@@ -283,8 +283,11 @@ async fn get_download_connections(Extension(state):Extension<Phone>)->(StatusCod
 }
 async fn set_download_connections(Extension(state):Extension<Phone>,Json(value):Json<DownloadConnections>)->(StatusCode,Json<Value>) {
     match state.local_favorites.as_ref() {
-        Some(db) if db.set_connections(value.connections)=>(StatusCode::OK,Json(json!({"connections":db.connections()}))),
-        Some(_)=>error(StatusCode::BAD_REQUEST,"Choose 1, 4, 8 or 16 connections"),
+        Some(db)=>match db.set_connections(value.connections) {
+            Ok(true)=>(StatusCode::OK,Json(json!({"connections":db.connections()}))),
+            Ok(false)=>error(StatusCode::BAD_REQUEST,"Choose 1, 4, 8 or 16 connections"),
+            Err(_)=>error(StatusCode::SERVICE_UNAVAILABLE,"Could not save download settings"),
+        },
         None=>error(StatusCode::SERVICE_UNAVAILABLE,"Local downloads unavailable"),
     }
 }
