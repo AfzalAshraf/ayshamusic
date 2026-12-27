@@ -1,0 +1,21 @@
+name: NewPipe adapter offline
+on:
+  push:
+    branches: [arena/56914335-ayshamusic]
+    paths: ['prototypes/newpipe-adapter/**', '.github/workflows/newpipe-adapter.yml']
+  pull_request:
+    paths: ['prototypes/newpipe-adapter/**', '.github/workflows/newpipe-adapter.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and test local fixtures (no provider requests)
+        run: ./android-app/gradlew -p prototypes/newpipe-adapter test
