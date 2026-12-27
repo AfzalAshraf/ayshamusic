@@ -17,5 +17,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Compile and test local fixtures (no provider requests)
-        run: ./android-app/gradlew -p prototypes/newpipe-adapter test
+      - name: Compile, test local fixtures and package helper (no provider requests)
+        run: |
+          ./android-app/gradlew -p prototypes/newpipe-adapter test installDist
+          set +e
+          prototypes/newpipe-adapter/build/install/aysha-newpipe-adapter/bin/aysha-newpipe-adapter --video-id invalid
+          result=$?
+          set -e
+          test "$result" -eq 2

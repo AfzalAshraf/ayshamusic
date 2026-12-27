@@ -1,6 +1,6 @@
 # Linux NewPipe adapter prototype
 
-Not connected to Aysha playback, downloads, Android, or Settings. This is an isolated Java 17 prototype using NewPipe Extractor v0.26.3 (GPL-3.0-or-later), not a Rust implementation. Dependency distribution and corresponding-source obligations must be reviewed before shipping a combined app. No NewPipe code is copied into this directory.
+An experimental, opt-in Linux playback path can call this adapter. It is not connected to Android, downloads, or Settings and has not been validated against the live provider. The default Linux transport remains unchanged. This is a Java 17 prototype using NewPipe Extractor v0.26.3 (GPL-3.0-or-later), not a Rust implementation. Dependency distribution and corresponding-source obligations must be reviewed before shipping a combined app. No NewPipe code is copied into this directory.
 
 Run offline unit tests: `../../android-app/gradlew -p . test`. Tests use synthetic fixtures and do not contact a provider. The Gradle wrapper and dependencies must first be available from their configured repositories.
 

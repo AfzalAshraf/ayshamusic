@@ -17,6 +17,7 @@ import java.util.Set;
 
 /** Linux prototype transport, not an Android transport. No cookies or redirects. */
 final class RestrictedDownloader extends Downloader {
+    static final String USER_AGENT = "AyshaMusic-NewPipe/1.0";
     private static final int LIMIT = 2 * 1024 * 1024;
     private static final Set<String> HEADERS = Set.of("accept", "accept-language", "content-type", "origin", "referer", "user-agent", "x-youtube-client-name", "x-youtube-client-version", "x-goog-visitor-id");
     private final HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
@@ -42,6 +43,9 @@ final class RestrictedDownloader extends Downloader {
         if (data != null && data.length > LIMIT) throw new IOException("metadata_request_too_large");
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(request.url())).timeout(Duration.ofSeconds(15));
+            if (request.headers().keySet().stream().noneMatch(name -> name.equalsIgnoreCase("user-agent"))) {
+                builder.header("User-Agent", USER_AGENT);
+            }
             request.headers().forEach((name, values) -> {
                 if (HEADERS.contains(name.toLowerCase(Locale.ROOT))) for (String value : values) {
                     if (value.length() <= 2048 && value.chars().allMatch(c -> c >= 32 && c < 127)) builder.header(name, value);

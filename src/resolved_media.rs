@@ -161,14 +161,35 @@ async fn native_response(response: reqwest::Response, mime: &'static str,
         .body(Body::from_stream(stream)).map_err(|_| "native_stream_response_failed")
 }
 
+fn newpipe_command(helper: &str, id: &str) -> Result<Command, &'static str> {
+    if helper.is_empty() || !std::path::Path::new(helper).is_absolute() || !valid_id(id) {
+        return Err("newpipe_configuration_invalid");
+    }
+    let mut command = Command::new(helper);
+    command.args(["--pipe", id]);
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] { command.env_remove(key); }
+    Ok(command)
+}
+
 pub async fn open_stream(url: &str) -> Result<Response, StatusCode> {
     let expected = expected_id(url).ok_or(StatusCode::BAD_REQUEST)?;
-    // Trial is deliberately one active stream, no unbounded waiter queue.
-    let permit = STREAM_SLOT.try_acquire().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let runtime = std::env::var("MUSIC_YTDLP_JS_RUNTIME").ok();
     let command = resolver_command(url, runtime.as_deref());
+    open_with_command(command, &expected).await
+}
+
+pub async fn open_newpipe_stream(url: &str) -> Result<Response, StatusCode> {
+    let expected = expected_id(url).ok_or(StatusCode::BAD_REQUEST)?;
+    let helper = std::env::var("MUSIC_NEWPIPE_HELPER").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let command = newpipe_command(&helper, &expected).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    open_with_command(command, &expected).await
+}
+
+async fn open_with_command(command: Command, expected: &str) -> Result<Response, StatusCode> {
+    // Trial is deliberately one active stream, no unbounded waiter queue.
+    let permit = STREAM_SLOT.try_acquire().map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let trial = tokio::time::timeout(Duration::from_secs(45), async {
-        let selected = resolve(command, &expected).await?;
+        let selected = resolve(command, expected).await?;
         let response = client()?.get(selected.url).headers(selected.headers).send().await
             .map_err(|_| "native_stream_request_failed")?;
         native_response(response, selected.mime, permit).await
@@ -286,6 +307,22 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair==["-f","bestaudio"]));
         assert!(args.windows(2).any(|pair| pair==["--print",PROJECTION]));
         for flag in ["-o","--exec","--cookies","--cookies-from-browser"] { assert!(!args.contains(&flag)); }
+    }
+    #[test]
+    fn newpipe_pipe_record_matches_the_existing_rust_transfer_contract() {
+        let record=json!({"id":ID,"url":"https://rr1.googlevideo.com/videoplayback?sig=PRIVATE_FIXTURE",
+            "http_headers":{"User-Agent":"AyshaMusic-NewPipe/1.0"},"protocol":"https",
+            "vcodec":"none","acodec":"mp4a.40.2","ext":"m4a","is_live":false,"live_status":"not_live"});
+        assert_eq!(parse(record).unwrap().mime,"audio/mp4");
+    }
+    #[test]
+    fn newpipe_command_requires_an_absolute_helper_and_valid_id() {
+        assert!(newpipe_command("relative/helper", ID).is_err());
+        assert!(newpipe_command("/fixture/helper", "bad").is_err());
+        let command=newpipe_command("/fixture/helper", ID).unwrap();
+        assert_eq!(command.as_std().get_program().to_str(), Some("/fixture/helper"));
+        let args:Vec<_>=command.as_std().get_args().map(|arg|arg.to_str().unwrap()).collect();
+        assert_eq!(args,vec!["--pipe",ID]);
     }
     #[tokio::test]
     async fn fixture_resolver_is_reaped_before_a_selection_is_returned() {

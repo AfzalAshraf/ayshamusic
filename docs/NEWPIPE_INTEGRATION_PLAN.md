@@ -1,6 +1,6 @@
 # Android NewPipe playback integration plan
 
-Status: an isolated Linux Java adapter prototype now links pinned NewPipe Extractor v0.26.3; see `prototypes/newpipe-adapter`. Offline Java fixture tests passed in GitHub Actions run 52095794354. `src/extractor_contract.rs` defines a separate Rust-side validation foundation. Neither prototype is connected to playback, downloads, Android, or Settings. The Linux server already in this repository is a separate existing application; this foundation does not connect NewPipe to it. No live provider request or physical-device test has been made for the prototype.
+Status: the Linux Java adapter prototype links pinned NewPipe Extractor v0.26.3; see `prototypes/newpipe-adapter`. An opt-in Linux server transport now connects it to the existing Rust streaming path; see `docs/NEWPIPE_LINUX_TRIAL.md`. The default remains unchanged. `src/extractor_contract.rs` defines a separate Android-oriented Rust-side validation foundation. NewPipe is not connected to Android, downloads, or Settings. No live provider request or physical-device test has been made for the prototype.
 
 ## Goal and boundaries
 

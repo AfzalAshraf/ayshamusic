@@ -6,6 +6,7 @@ import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.DeliveryMethod;
 import org.schabi.newpipe.extractor.stream.StreamExtractor;
+import org.schabi.newpipe.extractor.stream.StreamType;
 import java.net.URI;
 import java.util.Comparator;
 import java.util.List;
@@ -21,6 +22,10 @@ public final class NewPipeAdapter {
         NewPipe.init(new RestrictedDownloader());
         StreamExtractor extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=" + id);
         extractor.fetchPage();
+        StreamType type = extractor.getStreamType();
+        if (type != StreamType.VIDEO_STREAM && type != StreamType.AUDIO_STREAM) {
+            throw new IllegalStateException("live_stream_unsupported");
+        }
         return select(extractor.getAudioStreams());
     }
 
