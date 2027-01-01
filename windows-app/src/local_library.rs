@@ -2,6 +2,11 @@
 use serde_json::{json,Value};
 use std::path::Path;
 
+/// Case-insensitive filename search; it does not inspect or modify audio files.
+pub fn matches_name(name:&str,query:&str)->bool {
+    name.to_lowercase().contains(&query.trim().to_lowercase())
+}
+
 pub fn scan(folder:&Path)->Result<Value,String> {
     let entries=std::fs::read_dir(folder).map_err(|_|"local_folder_unavailable".to_owned())?;
     let mut tracks=Vec::new();
@@ -26,6 +31,11 @@ pub fn scan(folder:&Path)->Result<Value,String> {
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn search_matches_filenames_without_case_or_extra_spaces() {
+        assert!(matches_name("Aysha Song", "  aYShA  "));
+        assert!(matches_name("A song", ""));
+        assert!(!matches_name("A song", "missing"));
+    }
     #[test] fn scan_only_chosen_folders_supported_extensions() {
         let dir=std::env::temp_dir().join(format!("aysha-library-test-{}",std::process::id()));
         std::fs::create_dir(&dir).unwrap();

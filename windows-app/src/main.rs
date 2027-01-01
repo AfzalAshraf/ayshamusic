@@ -156,7 +156,7 @@ struct Aysha {
     tx:tokio::sync::mpsc::UnboundedSender<RequestSpec>,rx:mpsc::Receiver<ResultMessage>,
     query:String,results:Vec<Value>, status:String, player:Value,searching:bool, starting:bool,
     events:Vec<diagnostics::Event>, show_report:bool, last_player_error:String,
-    local_songs:Vec<Value>,scanning:bool,local_notice:String,local_folder:Option<String>,provider_blocked:bool,
+    local_songs:Vec<Value>,local_query:String,scanning:bool,local_notice:String,local_folder:Option<String>,provider_blocked:bool,
     page:Page, pending_title:String, now_playing:String, python_path:Option<std::path::PathBuf>, audio_choice:downloader::AudioChoice,
     search_cache:Vec<(String,Vec<Value>)>, pending_query:String,
     queue:Vec<QueueItem>, queue_index:Option<usize>,
@@ -179,7 +179,7 @@ fn clock(seconds:f64)->String {
     format!("{}:{:02}",seconds/60,seconds%60)
 }
 fn navigation(ui:&mut egui::Ui,page:&mut Page) {
-    for (name,target) in [("Home",Page::Home),("Explore",Page::Explore),("Search",Page::Search),("Your library",Page::Library),("Settings",Page::Settings)] {
+    for (name,target) in [("Your library",Page::Library),("Home",Page::Home),("Online search",Page::Search),("Explore online",Page::Explore),("Settings",Page::Settings)] {
         if ui.selectable_label(*page==target,name).clicked(){*page=target;}
     }
 }
@@ -418,7 +418,7 @@ impl eframe::App for Aysha {
                     },
                     Page::Search=>{
                         ui.label(RichText::new("DISCOVER").size(11.0).color(ROSE).strong());
-                        ui.label(RichText::new("Search music").size(30.0).strong());
+                        ui.label(RichText::new("Online search").size(30.0).strong());
                         ui.label(RichText::new("Find a song or artist.").color(MUTED));ui.add_space(12.0);
                         ui.horizontal(|ui|{
                             let text=ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search songs and artists").desired_width((ui.available_width()-110.0).clamp(100.0,500.0)));
@@ -464,8 +464,12 @@ impl eframe::App for Aysha {
                             if ui.add_enabled(!self.scanning && self.local_folder.is_some(),egui::Button::new("Forget folder")).clicked(){self.scanning=true;self.send("local-forget",Method::POST,String::new(),None);}
                         });
                         ui.add_space(10.0);ui.label(RichText::new(&self.local_notice).color(MUTED));ui.label(RichText::new(&self.status).color(MUTED));ui.add_space(12.0);
+                        ui.add(egui::TextEdit::singleline(&mut self.local_query).hint_text("Search local files").desired_width(350.0));
+                        let matching:Vec<&Value>=self.local_songs.iter().filter(|track|local_library::matches_name(track["name"].as_str().unwrap_or(""),&self.local_query)).collect();
+                        ui.label(RichText::new(format!("{} matching songs",matching.len())).color(MUTED));
+                        let play_all=ui.add_enabled(!self.starting && !matching.is_empty(),egui::Button::new("Play matching songs")).clicked();
                         let mut selected=None;
-                        for (index,track) in self.local_songs.iter().enumerate() {
+                        for (index,track) in matching.iter().enumerate() {
                             egui::Frame::NONE.fill(Color32::from_rgb(31,26,32)).corner_radius(8).inner_margin(12).show(ui,|ui|{
                                 ui.set_min_width((ui.available_width()-24.0).max(100.0));
                                 ui.horizontal_wrapped(|ui|{
@@ -474,9 +478,10 @@ impl eframe::App for Aysha {
                                 });
                             });
                         }
-                        if let Some(path)=selected {
-                            self.queue=self.local_songs.iter().filter_map(|track|track["path"].as_str().map(|p|QueueItem::Local(p.to_owned()))).collect();
-                            if let Some(index)=self.queue.iter().position(|item|matches!(item,QueueItem::Local(p) if p==&path)){self.queue_play(index);}
+                        if play_all || selected.is_some() {
+                            self.queue=matching.iter().filter_map(|track|track["path"].as_str().map(|p|QueueItem::Local(p.to_owned()))).collect();
+                            let index=selected.as_ref().and_then(|path|self.queue.iter().position(|item|matches!(item,QueueItem::Local(p) if p==path))).unwrap_or(0);
+                            self.queue_play(index);
                         }
                     },
                     Page::Settings=>{
@@ -555,7 +560,7 @@ fn main() -> eframe::Result {
         std::thread::sleep(Duration::from_secs(1));
     });
     let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None,timer:None});
-    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Search for a song to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Home,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None,related_busy:false,related_history:Vec::new(),related_revision:0,timing_enabled:false,last_timing:None};
+    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Choose a music folder or open an audio file to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),local_query:String::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Library,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None,related_busy:false,related_history:Vec::new(),related_revision:0,timing_enabled:false,last_timing:None};
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1120.0,760.0]).with_min_inner_size([580.0,480.0]),..Default::default()};
     eframe::run_native("Aysha Music",options,Box::new(|cc|{configure_style(&cc.egui_ctx);Ok(Box::new(app))}))
 }
