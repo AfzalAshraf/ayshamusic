@@ -20,11 +20,12 @@ use tower::ServiceExt;
 struct RequestSpec { kind: &'static str, method: Method, path: String, body: Option<Value>, timer:Option<startup_timing::Timer> }
 struct ResultMessage { kind: &'static str, result: Result<Value, String>, http_status: Option<u16> }
 
-fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Receiver<ResultMessage>), String> {
+fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Receiver<ResultMessage>,String), String> {
     let root = std::env::var_os("LOCALAPPDATA").ok_or("Windows local app data is unavailable")?;
     let root = std::path::PathBuf::from(root).join("AyshaMusicRustDesktop");
     let library_db=root.join("data").join("windows-library-settings.sqlite3");
     let app=ayshamusic::windows_desktop_router(root.join("data").to_string_lossy().into_owned(),root.join("cache").to_string_lossy().into_owned()).map_err(str::to_owned)?;
+    let initial_extractor=library_settings::load_extractor(&library_db).unwrap_or_else(|_|"unavailable".into());
     let (tx,mut requests)=tokio::sync::mpsc::unbounded_channel::<RequestSpec>();
     let (results,rx)=mpsc::channel::<ResultMessage>();
     std::thread::Builder::new().name("aysha-desktop-backend".into()).spawn(move || {
@@ -54,6 +55,12 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                     if kind=="play" {
                         if provider_blocked.load(Ordering::SeqCst) {return Err(blocked_error(&challenge_detail));}
                         let id=request.body.as_ref().and_then(|v|v["video_id"].as_str()).ok_or("invalid_video_id")?;
+                        let method=request.body.as_ref().and_then(|v|v["extractor"].as_str()).ok_or("extractor_settings_invalid")?;
+                        if method=="rust" {
+                            ayshamusic::windows_play_rust_online(id,generation.clone(),seq).await.map_err(|e|format!("{e}, rust_resolver_mode"))?;
+                            return Ok(json!({"status":"playing","extractor":"rust"}));
+                        }
+                        if method!="ytdlp" {return Err("extractor_settings_invalid".into());}
                         let python=request.body.as_ref().and_then(|v|v["python_path"].as_str()).map(std::path::PathBuf::from);
                         let mode=if python.is_some(){"ytdlp_python_mode"}else{"ytdlp_packaged_mode"};
                         let choice=downloader::AudioChoice::from_str(request.body.as_ref().and_then(|v|v["audio_choice"].as_str()).unwrap_or("auto")).ok_or("audio_choice_invalid")?;
@@ -72,6 +79,12 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
                         }
                         let sample=timer.and_then(|t|t.prepared());
                         return Ok(json!({"status":"playing","timing":sample.map(|s|json!({"header_ms":s.header_ms,"prepared_ms":s.prepared_ms}))}));
+                    }
+                    if kind=="extractor-save" {
+                        let selected=request.body.as_ref().and_then(|v|v["extractor"].as_str()).ok_or("extractor_settings_invalid")?.to_owned();
+                        let saved=selected.clone();
+                        tokio::task::spawn_blocking(move || library_settings::save_extractor(&library_db,&saved)).await.map_err(|_|"local_settings_unavailable".to_owned())??;
+                        return Ok(json!({"extractor":selected}));
                     }
                     if kind=="local-scan" || kind=="local-restore" || kind=="local-forget" {
                         let folder=request.body.as_ref().and_then(|v|v["path"].as_str()).map(str::to_owned);
@@ -118,7 +131,7 @@ fn worker() -> Result<(tokio::sync::mpsc::UnboundedSender<RequestSpec>, mpsc::Re
             });
         }});
     }).map_err(|_|"Could not start desktop worker".to_owned())?;
-    Ok((tx,rx))
+    Ok((tx,rx,initial_extractor))
 }
 
 // The detail originates from DiagnosticCollector's fixed allowlist, not raw
@@ -136,6 +149,10 @@ fn online_challenge(error:&str)->bool {
 
 fn playback_error(error:&str)->String {
     if online_challenge(error) {"A possible sign-in or bot-check message was detected. Online playback has stopped for this session; see the report for more context.".into()}
+    else if error.contains("rust_resolve_timeout") {"The Rust resolver timed out. No other method was tried.".into()}
+    else if error.contains("rust_resolve_unavailable") {"The Rust resolver could not obtain a supported direct AAC stream. No other method was tried.".into()}
+    else if error.contains("rust_resolver_unavailable") {"The Rust resolver could not start its network client.".into()}
+    else if error.contains("extractor_settings_invalid") {"Choose and save an online playback method in Settings.".into()}
     else if error.contains("ytdlp_python_module_missing") {"The selected Python does not have the yt-dlp module installed. See the setup instructions.".into()}
     else if error.contains("ytdlp_python_missing") {"The selected Python executable is unavailable. Choose it again in Settings.".into()}
     else if error.contains("bundled_tools_unavailable") {"Could not prepare the bundled playback tools. Check available space and permissions, then restart Aysha.".into()}
@@ -158,6 +175,7 @@ struct Aysha {
     events:Vec<diagnostics::Event>, show_report:bool, last_player_error:String,
     local_songs:Vec<Value>,local_query:String,scanning:bool,local_notice:String,local_folder:Option<String>,provider_blocked:bool,
     page:Page, pending_title:String, now_playing:String, python_path:Option<std::path::PathBuf>, audio_choice:downloader::AudioChoice,
+    extractor:String,extractor_busy:bool,extractor_notice:String,
     search_cache:Vec<(String,Vec<Value>)>, pending_query:String,
     queue:Vec<QueueItem>, queue_index:Option<usize>,
     related_busy:bool, related_history:Vec<Value>, related_revision:u64,
@@ -261,13 +279,14 @@ impl Aysha {
         self.send("local-play",Method::POST,String::new(),Some(json!({"path":path})));
     }
     fn play(&mut self,track:Value) {
-        if self.starting || self.provider_blocked {return;}
+        if self.starting || self.provider_blocked || self.extractor_busy {return;}
+        if !matches!(self.extractor.as_str(),"rust"|"ytdlp") {self.status="Choose and save an online playback method in Settings first.".into();return;}
         let Some(id)=track["id"].as_str() else{return};
         self.related_revision=self.related_revision.wrapping_add(1);
         self.last_timing=None;
         self.pending_title=track["title"].as_str().unwrap_or("Online song").chars().take(200).collect();
-        self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"python_path":self.python_path.as_ref().and_then(|p|p.to_str()),"audio_choice":match self.audio_choice {downloader::AudioChoice::Auto=>"auto",downloader::AudioChoice::Opus=>"opus",downloader::AudioChoice::Aac=>"aac"}})));
-        self.starting=true;self.status="Connecting to the selected song… The previous song may continue until it is ready.".into();
+        self.send("play",Method::POST,"/api/play".into(),Some(json!({"video_id":id,"track":track,"extractor":self.extractor,"python_path":self.python_path.as_ref().and_then(|p|p.to_str()),"audio_choice":match self.audio_choice {downloader::AudioChoice::Auto=>"auto",downloader::AudioChoice::Opus=>"opus",downloader::AudioChoice::Aac=>"aac"}})));
+        self.starting=true;self.status="Preparing the selected online song…".into();
     }
 }
 impl eframe::App for Aysha {
@@ -288,6 +307,7 @@ impl eframe::App for Aysha {
                             }
                         }
                     },
+                    "extractor-save"=>{self.extractor_busy=false;self.extractor=value["extractor"].as_str().unwrap_or("unavailable").to_owned();self.extractor_notice="Saved. This method applies to the next online song.".into();},
                     "search"=>{self.searching=false;self.results=value.as_array().cloned().unwrap_or_default();if !self.results.is_empty(){if self.search_cache.len()>=10 {self.search_cache.remove(0);}self.search_cache.push((self.pending_query.clone(),self.results.clone()));}self.status=if self.results.is_empty(){"No songs found."}else{"Choose a song."}.into();},
                     "local-scan"|"local-restore"=>{
                         self.scanning=false;self.local_songs=value["items"].as_array().cloned().unwrap_or_default();
@@ -307,7 +327,7 @@ impl eframe::App for Aysha {
                     },
                     _=>{},
                 },
-                Err(error)=>{if msg.kind=="related" {self.related_busy=false;}if msg.kind=="play" && (online_challenge(&error)) {self.provider_blocked=true;}if matches!(msg.kind,"local-scan"|"local-restore"|"local-forget"){self.scanning=false;self.local_notice=playback_error(&error);}if msg.kind=="search"{self.searching=false;}if msg.kind=="play" || msg.kind=="local-play"{self.starting=false;self.now_playing.clear();}self.record_error(msg.kind,&error,msg.http_status);self.status=playback_error(&error);},
+                Err(error)=>{if msg.kind=="extractor-save" {self.extractor_busy=false;self.extractor_notice="Could not save the choice; the previous choice remains active.".into();continue;}if msg.kind=="related" {self.related_busy=false;}if msg.kind=="play" && (online_challenge(&error)) {self.provider_blocked=true;}if matches!(msg.kind,"local-scan"|"local-restore"|"local-forget"){self.scanning=false;self.local_notice=playback_error(&error);}if msg.kind=="search"{self.searching=false;}if msg.kind=="play" || msg.kind=="local-play"{self.starting=false;self.now_playing.clear();}self.record_error(msg.kind,&error,msg.http_status);self.status=playback_error(&error);},
             }
         }
         // Window-focused shortcuts only; never steal keystrokes from text fields.
@@ -490,9 +510,20 @@ impl eframe::App for Aysha {
                         ui.label(RichText::new("Keyboard shortcuts").size(16.0).strong());
                         ui.label(RichText::new("Ctrl+P: play/pause · Ctrl+S: stop · Ctrl+B: previous · Ctrl+F: next. Shortcuts work when Aysha is focused, outside text fields.").color(MUTED));
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Online downloader").size(20.0).strong());
-                        ui.label(RichText::new("Playback tools are included in Aysha and prepared in your Windows user profile when needed.").color(MUTED));
-                        ui.label(RichText::new(if self.python_path.is_some(){"Selected: your Python and its installed yt-dlp module (this session only)."}else{"Selected: packaged yt-dlp (default)."}).color(MUTED));
+                        ui.label(RichText::new("Online playback method").size(20.0).strong());
+                        ui.label(RichText::new("Choose the method for the next online song. The experimental Rust option uses the existing direct AAC resolver, not yt-dlp. No automatic fallback; a provider sign-in or bot check pauses both methods.").color(MUTED));
+                        ui.horizontal_wrapped(|ui| {
+                            for (value,label) in [("ytdlp","Bundled yt-dlp"),("rust","Rust direct AAC (experimental)")] {
+                                if ui.add_enabled(!self.extractor_busy && !self.starting,egui::Button::new(if self.extractor==value {format!("✓ {label}")}else{label.to_owned()})).clicked() {
+                                    self.extractor_busy=true;self.extractor_notice="Saving choice…".into();self.send("extractor-save",Method::POST,String::new(),Some(json!({"extractor":value})));
+                                }
+                            }
+                        });
+                        ui.label(RichText::new(&self.extractor_notice).color(MUTED));
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("yt-dlp configuration").size(20.0).strong());
+                        ui.label(RichText::new("When yt-dlp is selected, its packaged tools are prepared in your Windows user profile when needed.").color(MUTED));
+                        ui.label(RichText::new(if self.python_path.is_some(){"yt-dlp uses your Python module (this session only)."}else{"yt-dlp uses the packaged tools."}).color(MUTED));
                         ui.label(RichText::new("Both use the same web source; choosing Python may not fix missing audio. Only select a Python installation you trust.").color(MUTED));
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(!self.starting,egui::Button::new("Choose Python…")).clicked(){
@@ -501,7 +532,7 @@ impl eframe::App for Aysha {
                             if ui.add_enabled(!self.starting && self.python_path.is_some(),egui::Button::new("Use packaged yt-dlp")).clicked(){self.python_path=None;}
                         });
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Audio format for this attempt").strong());
+                        ui.label(RichText::new("yt-dlp audio format for the next attempt").strong());
                         ui.horizontal_wrapped(|ui|{
                             ui.selectable_value(&mut self.audio_choice,downloader::AudioChoice::Auto,"Automatic");
                             ui.selectable_value(&mut self.audio_choice,downloader::AudioChoice::Opus,"WebM / Opus");
@@ -553,14 +584,14 @@ fn main() -> eframe::Result {
     if std::env::args_os().any(|arg|arg=="--verify-embedded-tools") {
         std::process::exit(if embedded_tools::paths().is_ok(){0}else{1});
     }
-    let (tx,rx)=match worker() {Ok(pair)=>pair,Err(error)=>{eprintln!("{error}");return Ok(());}};
+    let (tx,rx,extractor)=match worker() {Ok(pair)=>pair,Err(error)=>{eprintln!("{error}");return Ok(());}};
     // Poll in a dedicated thread: GUI repaint frequency does not control audio.
     let status=tx.clone();std::thread::spawn(move || loop {
         if status.send(RequestSpec{kind:"player",method:Method::GET,path:"/api/player".into(),body:None,timer:None}).is_err(){break;}
         std::thread::sleep(Duration::from_secs(1));
     });
     let _=tx.send(RequestSpec{kind:"local-restore",method:Method::GET,path:String::new(),body:None,timer:None});
-    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Choose a music folder or open an audio file to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),local_query:String::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Library,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None,related_busy:false,related_history:Vec::new(),related_revision:0,timing_enabled:false,last_timing:None};
+    let app=Aysha{tx,rx,query:String::new(),results:vec![],status:"Choose a music folder or open an audio file to begin.".into(),player:json!({}),searching:false,starting:false,events:Vec::new(),show_report:false,last_player_error:String::new(),local_songs:Vec::new(),local_query:String::new(),scanning:true,local_notice:"Loading saved music folder…".into(),local_folder:None,provider_blocked:false,page:Page::Library,pending_title:String::new(),now_playing:String::new(),python_path:None,audio_choice:downloader::AudioChoice::Auto,extractor_notice:if extractor=="unavailable" {"Could not load the saved choice. Select a method.".into()} else {"Choice loaded for the next online song.".into()},extractor,extractor_busy:false,search_cache:Vec::new(),pending_query:String::new(),queue:Vec::new(),queue_index:None,related_busy:false,related_history:Vec::new(),related_revision:0,timing_enabled:false,last_timing:None};
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1120.0,760.0]).with_min_inner_size([580.0,480.0]),..Default::default()};
     eframe::run_native("Aysha Music",options,Box::new(|cc|{configure_style(&cc.egui_ctx);Ok(Box::new(app))}))
 }

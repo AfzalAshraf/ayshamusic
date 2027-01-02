@@ -177,6 +177,37 @@ pub async fn windows_related_song(current:serde_json::Value,history:Vec<serde_js
     serde_json::to_value(chosen).map_err(|_|"mix_unavailable".into())
 }
 
+/// Experimental Rust-only direct AAC resolver for Windows. Uses the existing
+/// single VISIONOS profile and one request; no client fallback, cookie import,
+/// or challenge retry. The signed media URL never crosses the UI boundary.
+#[cfg(target_os = "windows")]
+pub async fn windows_play_rust_online(video_id:&str, generation:std::sync::Arc<std::sync::atomic::AtomicU64>, expected:u64)->Result<(),String> {
+    use std::sync::atomic::Ordering;
+    if !youtube::valid_video_id(video_id) {return Err("invalid_video_id".into());}
+    if generation.load(Ordering::SeqCst)!=expected {return Err("play_cancelled".into());}
+    let client=http_client().ok_or("rust_resolver_unavailable")?;
+    let audio=tokio::time::timeout(std::time::Duration::from_secs(15),youtube::resolve_forced(client,video_id,youtube::VISIONOS,None)).await
+        .map_err(|_|"rust_resolve_timeout".to_owned())?
+        .map_err(|error| {
+            if error.to_string().contains("provider_sign_in_or_bot_challenge") {"provider_sign_in_or_bot_challenge".to_owned()}
+            else {"rust_resolve_unavailable".to_owned()}
+        })?;
+    let ticket={
+        let mut current=PLAY_TICKET.lock().unwrap();
+        if generation.load(Ordering::SeqCst)!=expected {return Err("play_cancelled".into());}
+        *current=current.wrapping_add(1);
+        if let Some(player)=started_player(){player.stop().map_err(|_|"audio_stop_failed".to_owned())?;}
+        *current
+    };
+    let media=player::Media{video_id:audio.video_id.clone(),title:audio.title.clone(),client:audio.client,itag:audio.itag,url:audio.url.clone(),user_agent:audio.user_agent(),content_length:audio.content_length,fetch:None,source:None};
+    start_native(media,ticket).await.map_err(|(_,value)| {
+        let detail=value["detail"].as_str().unwrap_or("");
+        if detail.contains("media_range_http_403") {"media_range_http_403".to_owned()}
+        else if detail.contains("play_cancelled") {"play_cancelled".to_owned()}
+        else {"audio_prepare_failed".to_owned()}
+    })
+}
+
 /// Play a file explicitly selected in the native Windows app. No HTTP endpoint
 /// accepts paths; the file is read locally and never uploaded or modified.
 #[cfg(target_os = "windows")]
@@ -1287,6 +1318,14 @@ mod api_tests {
     use http_body_util::BodyExt;
     use std::path::PathBuf;
     use tower::ServiceExt;
+
+    #[cfg(target_os="windows")]
+    #[tokio::test]
+    async fn windows_rust_online_rejects_invalid_and_cancelled_before_network() {
+        let generation=std::sync::Arc::new(std::sync::atomic::AtomicU64::new(2));
+        assert_eq!(windows_play_rust_online("invalid",generation.clone(),2).await.unwrap_err(),"invalid_video_id");
+        assert_eq!(windows_play_rust_online("fixture0001",generation,1).await.unwrap_err(),"play_cancelled");
+    }
 
     struct TempDirs {
         root: PathBuf,

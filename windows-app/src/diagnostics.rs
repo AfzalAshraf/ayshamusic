@@ -7,6 +7,11 @@ pub struct Event { pub operation: &'static str, pub detail: String }
 
 fn codes(text: &str) -> Vec<&'static str> {
     let known = [
+        ("rust_resolver_mode", "rust_resolver_mode"),
+        ("rust_resolve_timeout", "rust_resolve_timeout"),
+        ("rust_resolve_unavailable", "rust_resolve_unavailable"),
+        ("rust_resolver_unavailable", "rust_resolver_unavailable"),
+        ("extractor_settings_invalid", "extractor_settings_invalid"),
         ("ytdlp_sign_in_or_bot_challenge", "ytdlp_sign_in_or_bot_challenge"),
         ("ytdlp_challenge_bot_phrase", "ytdlp_challenge_bot_phrase"),
         ("ytdlp_challenge_captcha_phrase", "ytdlp_challenge_captcha_phrase"),

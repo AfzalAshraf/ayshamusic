@@ -92,6 +92,15 @@ jobs:
         run: cargo test
       - name: Test Windows metadata network policy (offline)
         run: cargo test --manifest-path Cargo.toml --features phone --lib windows_direct_network_disables_explicit_proxy_offline
+      - name: Test Rust resolver fixture handling (offline)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path Cargo.toml --features phone --lib windows_rust_online_rejects_invalid_and_cancelled_before_network
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path Cargo.toml --features phone --lib candidate_exact_id_denials_and_unsupported_sources_are_rejected
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path Cargo.toml --features phone --lib offline_login_and_bot_response_is_terminal_and_private
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the single executable in isolation (offline)
         shell: pwsh
         run: |
