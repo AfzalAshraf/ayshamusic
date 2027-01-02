@@ -1,0 +1,58 @@
+name: Android 2.7.0 historical rebuild
+on:
+  workflow_dispatch:
+  push:
+    branches: ["arena/**"]
+    paths: [".github/workflows/android-270-rebuild.yml"]
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AYSHA_PREVIEW: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Historical 2.7.0 source, not the current branch app.
+          ref: c5bb2b114daba3d9141a0a1aa18b38abb4794890
+      - name: Verify historical source and version
+        run: |
+          test "$(git rev-parse HEAD)" = c5bb2b114daba3d9141a0a1aa18b38abb4794890
+          grep -F 'versionName = "2.7.0"' android-app/app/build.gradle.kts
+          grep -F 'versionCode = 29' android-app/app/build.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-35 build-tools;35.0.0 platform-tools ndk;27.2.12479018 cmake;3.22.1
+      - name: Install native build dependencies
+        run: sudo timeout 240s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo timeout 240s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-270-arm64
+      - name: Build historical preview APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          bash android-app/scripts/build_apk.sh
+      - name: Check APK version and signing certificate
+        run: |
+          apk=$(find android-app/app/build/outputs/apk/androidAudio/release -name '*.apk' -print -quit)
+          test -n "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt" dump badging "$apk" | head -1
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ayshamusic-android-2.7.0-historical-preview-arm64
+          path: android-app/app/build/outputs/apk/androidAudio/release/*.apk
+          if-no-files-found: error
+          retention-days: 14

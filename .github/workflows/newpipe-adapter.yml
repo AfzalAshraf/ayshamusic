@@ -1,0 +1,31 @@
+name: NewPipe adapter offline
+on:
+  push:
+    branches: [arena/56914335-ayshamusic]
+    paths: ['prototypes/newpipe-adapter/**', '.github/workflows/newpipe-adapter.yml']
+  pull_request:
+    paths: ['prototypes/newpipe-adapter/**', '.github/workflows/newpipe-adapter.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile, test local fixtures and package helper (no provider requests)
+        run: |
+          ./android-app/gradlew -p prototypes/newpipe-adapter test installDist
+          set +e
+          prototypes/newpipe-adapter/build/install/aysha-newpipe-adapter/bin/aysha-newpipe-adapter --video-id invalid
+          result=$?
+          set -e
+          test "$result" -eq 2
+      - name: Verify Java fixture through the Rust helper boundary (offline)
+        run: |
+          export MUSIC_TEST_NEWPIPE_HELPER="$GITHUB_WORKSPACE/prototypes/newpipe-adapter/build/install/aysha-newpipe-adapter/bin/aysha-newpipe-adapter"
+          cargo test --locked --bin music-server newpipe_java_helper_offline_fixture_matches_rust_parser

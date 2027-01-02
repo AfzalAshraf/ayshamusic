@@ -29,11 +29,12 @@ fn allowed_url(value: &str) -> bool {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum StreamTransport { Legacy, RustResolved }
+enum StreamTransport { Legacy, RustResolved, NewPipe }
 fn stream_transport(value: Option<&str>) -> Result<StreamTransport, StatusCode> {
     match value {
         None | Some("legacy") => Ok(StreamTransport::Legacy),
         Some("rust-resolved") => Ok(StreamTransport::RustResolved),
+        Some("newpipe") => Ok(StreamTransport::NewPipe),
         // A typo is a configuration failure, never an implicit heavy fallback.
         _ => Err(StatusCode::SERVICE_UNAVAILABLE),
     }
@@ -51,6 +52,7 @@ pub fn configured_transport_name() -> &'static str {
     match configured_transport() {
         Ok(StreamTransport::Legacy) => "legacy",
         Ok(StreamTransport::RustResolved) => "rust-resolved",
+        Ok(StreamTransport::NewPipe) => "newpipe",
         Err(_) => "invalid",
     }
 }
@@ -59,6 +61,7 @@ pub async fn open_stream(url: &str) -> Result<Response, StatusCode> {
     if !allowed_url(url) { return Err(StatusCode::BAD_REQUEST); }
     match configured_transport()? {
         StreamTransport::RustResolved => return crate::resolved_media::open_stream(url).await,
+        StreamTransport::NewPipe => return crate::resolved_media::open_newpipe_stream(url).await,
         StreamTransport::Legacy => (),
     }
     let mut command = tokio::process::Command::new("yt-dlp");
@@ -152,6 +155,7 @@ mod tests {
         assert_eq!(stream_transport(None).unwrap(), StreamTransport::Legacy);
         assert_eq!(stream_transport(Some("legacy")).unwrap(), StreamTransport::Legacy);
         assert_eq!(stream_transport(Some("rust-resolved")).unwrap(), StreamTransport::RustResolved);
+        assert_eq!(stream_transport(Some("newpipe")).unwrap(), StreamTransport::NewPipe);
         for mode in ["", "rust", "RUST-RESOLVED"] {
             assert_eq!(stream_transport(Some(mode)).unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
         }

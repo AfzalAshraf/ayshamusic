@@ -1,0 +1,10 @@
+plugins { id 'java'; id 'application' }
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+dependencies {
+    implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.26.3'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+test { useJUnitPlatform() }
+application { mainClass = 'com.ayshamusic.newpipe.Check' }

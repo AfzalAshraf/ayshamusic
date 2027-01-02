@@ -246,7 +246,20 @@ impl TelegramCacheManager {
         Ok(serde_json::Value::Array(rows.collect::<std::result::Result<Vec<_>,_>>()?))
     }
 
-    /// Number of tracks still waiting for Telegram.
+    /// Saved Messages indexed on this device, with safe local display metadata.
+    /// The index is not a search of the user's complete Telegram account.
+    pub fn saved_items(&self)->Result<serde_json::Value> {
+        let conn=self.conn();
+        let mut stmt=conn.prepare("SELECT s.video_id,COALESCE(NULLIF(q.title,''),'Saved song'),COALESCE(q.artist,'') FROM saved_tracks s LEFT JOIN upload_queue q ON q.video_id=s.video_id ORDER BY COALESCE(q.updated_at,0) DESC,s.video_id LIMIT 200")?;
+        let rows=stmt.query_map([],|r| {
+            let id:String=r.get(0)?;let title:String=r.get(1)?;let artist:String=r.get(2)?;
+            Ok(serde_json::json!({"id":id,"title":title,"artist":artist}))
+        })?;
+        let items=rows.collect::<std::result::Result<Vec<_>,_>>()?.into_iter().filter(|v|v["id"].as_str().is_some_and(crate::youtube::valid_video_id)).collect::<Vec<_>>();
+        Ok(serde_json::Value::Array(items))
+    }
+
+    /// Clear local account-specific indexes; never delete Telegram messages.
     pub fn clear_pending(&self)->Result<()> { self.conn().execute("DELETE FROM upload_queue",[])?; self.conn().execute("DELETE FROM saved_tracks",[])?;Ok(()) }
     /// Indexed Saved Messages, not a claim to count the user's entire cloud.
     pub fn saved_tracks(&self)->Result<u32> {Ok(self.conn().query_row("SELECT COUNT(*) FROM saved_tracks",[],|row|row.get(0))?)}
@@ -660,6 +673,22 @@ mod tests {
         let item=cache.take_next_pending().unwrap().unwrap();cache.mark_done(item.id).unwrap();
         assert!(cache.enqueue("abcdefghijk",&path,"Song","").unwrap(),"a deleted remote message must be replaceable");
         cache.clear_pending().unwrap();assert_eq!(cache.queued_tracks().unwrap(),0);
+    }
+
+    #[test]
+    fn saved_list_contains_only_indexed_tracks_and_safe_metadata() {
+        let dirs=TempManager::new("saved-library",100,0);let cache=&dirs.manager;
+        let path=cache.cached_path("abcdefghijk");
+        cache.enqueue("abcdefghijk",&path,"Song <title>","Artist").unwrap();
+        cache.enqueue("lmnopqrstuv",&path,"Not saved","").unwrap();
+        cache.remember_saved("abcdefghijk",42).unwrap();
+        cache.remember_saved("12345678901",43).unwrap();
+        let items=cache.saved_items().unwrap();let list=items.as_array().unwrap();assert_eq!(list.len(),2);
+        let song=list.iter().find(|x|x["id"]=="abcdefghijk").unwrap();
+        assert_eq!(song["title"],"Song <title>");assert_eq!(song["artist"],"Artist");
+        assert!(song.get("message_id").is_none());assert!(song.get("file_path").is_none());
+        assert_eq!(list.iter().find(|x|x["id"]=="12345678901").unwrap()["title"],"Saved song");
+        cache.forget_saved("abcdefghijk").unwrap();assert_eq!(cache.saved_items().unwrap().as_array().unwrap().len(),1);
     }
 
     #[test]

@@ -1,0 +1,141 @@
+name: Windows Rust desktop candidate
+on:
+  push:
+    branches: ["arena/**", main]
+    paths: ["windows-app/**", "src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows-app/**", "src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check signing script rejects invalid timestamp configuration
+        shell: pwsh
+        run: |
+          $rejected = $false
+          try {
+            & ./windows-app/sign-candidate.ps1 -CertificateThumbprint ('0' * 40) -SignToolPath 'not-present.exe' -TimestampUrl 'https://user:password@example.invalid/'
+          } catch { $rejected = $_.Exception.Message -like '*TimestampUrl*' }
+          if (-not $rejected) { throw 'Signing script did not reject the invalid timestamp URL' }
+      - name: Verify pinned dependencies for embedding
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "windows-app/target/release" | Out-Null
+          $denoZip = "$env:RUNNER_TEMP/deno.zip"
+          $denoDir = "$env:RUNNER_TEMP/deno-dist"
+          Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip" -OutFile $denoZip
+          if ((Get-FileHash $denoZip -Algorithm SHA256).Hash.ToLower() -ne "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf") { throw "Deno checksum mismatch" }
+          Expand-Archive -Path $denoZip -DestinationPath $denoDir
+          Copy-Item "$denoDir/deno.exe" "windows-app/target/release/deno.exe"
+          $denoPath = (Resolve-Path "windows-app/target/release/deno.exe").Path
+          $denoVersion = & $denoPath --version
+          if ($LASTEXITCODE -ne 0 -or $denoVersion[0] -notmatch 'deno 2\.9\.8') { throw "Unexpected Deno version" }
+          $dest = "windows-app/target/release/yt-dlp.exe"
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe" -OutFile $dest
+          if ((Get-FileHash $dest -Algorithm SHA256).Hash.ToLower() -ne "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d") { throw "yt-dlp checksum mismatch" }
+          & $dest --ignore-config --version
+          if ($LASTEXITCODE -ne 0) { throw "yt-dlp version check failed" }
+          $selected = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
+          if ($LASTEXITCODE -ne 0 -or $selected -ne "webm-opus") { throw "Offline audio selection fixture failed: $selected" }
+          $opusOnly = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]'
+          if ($LASTEXITCODE -ne 0 -or $opusOnly -ne "webm-opus") { throw "Offline Opus-only fixture failed" }
+          $aacOnly = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
+          if ($LASTEXITCODE -ne 0 -or $aacOnly -ne "mp4-aac") { throw "Offline AAC-only fixture failed" }
+          $aacSelected = & $dest --ignore-config --no-plugin-dirs --no-js-runtimes --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats-aac.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]'
+          if ($LASTEXITCODE -ne 0 -or $aacSelected -ne "mp4-aac") { throw "Offline AAC fallback fixture failed: $aacSelected" }
+          python windows-app/fixtures/test_offline_download.py $dest
+          if ($LASTEXITCODE -ne 0) { throw "Offline audio download fixture failed" }
+          $venv = "$env:RUNNER_TEMP/aysha-python-test"
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { throw "Could not create Python test environment" }
+          $venvPython = "$venv/Scripts/python.exe"
+          & $venvPython -m pip install 'yt-dlp[default]==2026.10.26'
+          if ($LASTEXITCODE -ne 0) { throw "Could not install Python test dependencies" }
+          & $venvPython -I -m yt_dlp --version
+          if ($LASTEXITCODE -ne 0) { throw "Python isolated module unavailable" }
+          python windows-app/fixtures/test_offline_download.py $venvPython --python
+          if ($LASTEXITCODE -ne 0) { throw "Offline Python audio download fixture failed" }
+          Copy-Item windows-app/THIRD_PARTY.txt windows-app/target/release/THIRD_PARTY.txt
+          $originalErrorActionPreference = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $debugOutput = (& $dest --verbose --ignore-config --no-plugin-dirs --no-js-runtimes --js-runtimes "deno:$denoPath" --no-remote-components --no-cache-dir --no-check-formats --simulate --load-info-json windows-app/fixtures/formats.json --print format_id -f 'bestaudio[acodec^=opus][ext=webm]/bestaudio[acodec^=mp4a][ext=m4a]/bestaudio[acodec^=mp4a][ext=mp4]' 2>&1 | Out-String)
+          $runtimeStatus = $LASTEXITCODE
+          $ErrorActionPreference = $originalErrorActionPreference
+          if ($runtimeStatus -ne 0 -or $debugOutput -notmatch 'JS runtimes:.*deno') { throw "Offline yt-dlp runtime recognition test failed: $debugOutput" }
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/denoland/deno/v2.9.8/LICENSE.md" -OutFile "windows-app/target/release/DENO-LICENSE.txt"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.10.26/LICENSE" -OutFile "windows-app/target/release/YT-DLP-LICENSE.txt"
+          "AYSHA_BUNDLED_YTDLP_PATH=$((Resolve-Path $dest).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AYSHA_BUNDLED_DENO_PATH=$denoPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AYSHA_YTDLP_LICENSE_PATH=$((Resolve-Path 'windows-app/target/release/YT-DLP-LICENSE.txt').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AYSHA_DENO_LICENSE_PATH=$((Resolve-Path 'windows-app/target/release/DENO-LICENSE.txt').Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build native Rust desktop candidate
+        working-directory: windows-app
+        shell: pwsh
+        run: |
+          cmd /c "cargo build --release --color never > build-log.txt 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content build-log.txt | Write-Output
+          if ($code -ne 0) {
+            $tail = (Get-Content build-log.txt -Tail 80) -join "`n"
+            $tail = $tail.Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output ("::error::" + $tail)
+            exit $code
+          }
+      - name: Run offline Rust desktop tests
+        working-directory: windows-app
+        run: cargo test
+      - name: Test Windows metadata network policy (offline)
+        run: cargo test --manifest-path Cargo.toml --features phone --lib windows_direct_network_disables_explicit_proxy_offline
+      - name: Test Rust resolver fixture handling (offline)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path Cargo.toml --features phone --lib windows_rust_online_rejects_invalid_and_cancelled_before_network
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path Cargo.toml --features phone --lib candidate_exact_id_denials_and_unsupported_sources_are_rejected
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path Cargo.toml --features phone --lib offline_login_and_bot_response_is_terminal_and_private
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the single executable in isolation (offline)
+        shell: pwsh
+        run: |
+          $isolated = Join-Path $env:RUNNER_TEMP "aysha-single-exe"
+          New-Item -ItemType Directory -Force $isolated | Out-Null
+          Copy-Item windows-app/target/release/aysha-windows.exe "$isolated/aysha-windows.exe"
+          $oldLocalAppData = $env:LOCALAPPDATA
+          try {
+            $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "aysha-single-exe-profile"
+            $app = Start-Process -FilePath "$isolated/aysha-windows.exe" -ArgumentList "--verify-embedded-tools" -Wait -PassThru
+            if ($app.ExitCode -ne 0) { throw "Embedded tool preparation failed: $($app.ExitCode)" }
+            $runtime = Join-Path $env:LOCALAPPDATA "AyshaMusicRustDesktop/runtime/runtime-2026.10.26-deno-2.9.8"
+            $yt = Join-Path $runtime "yt-dlp.exe"
+            $deno = Join-Path $runtime "deno.exe"
+            if ((Get-FileHash $yt -Algorithm SHA256).Hash.ToLower() -ne "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d") { throw "Extracted yt-dlp mismatch" }
+            if ((Get-FileHash $deno -Algorithm SHA256).Hash -ne (Get-FileHash $env:AYSHA_BUNDLED_DENO_PATH -Algorithm SHA256).Hash) { throw "Extracted Deno mismatch" }
+            & $yt --ignore-config --version
+            if ($LASTEXITCODE -ne 0) { throw "Embedded yt-dlp did not run" }
+            & $deno --version
+            if ($LASTEXITCODE -ne 0) { throw "Embedded Deno did not run" }
+            python windows-app/fixtures/test_offline_download.py $yt
+            if ($LASTEXITCODE -ne 0) { throw "Embedded downloader offline fixture failed" }
+            $again = Start-Process -FilePath "$isolated/aysha-windows.exe" -ArgumentList "--verify-embedded-tools" -Wait -PassThru
+            if ($again.ExitCode -ne 0) { throw "Embedded tools could not be reused" }
+            if ((Get-ChildItem $isolated -File).Count -ne 1) { throw "Standalone test requires only the Aysha EXE" }
+          } finally { $env:LOCALAPPDATA = $oldLocalAppData }
+      - name: Report packaged executable size
+        shell: pwsh
+        run: |
+          Get-Item windows-app/target/release/aysha-windows.exe | ForEach-Object {
+            Write-Output ("{0}: {1:N2} MiB ({2} bytes)" -f $_.Name, ($_.Length / 1MB), $_.Length)
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aysha-windows-rust-single-exe
+          path: windows-app/target/release/aysha-windows.exe
+          if-no-files-found: error
+          retention-days: 14
